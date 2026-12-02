@@ -1075,7 +1075,22 @@ canvas.ink { height: 140px; }
   padding-top: 12px;
   margin-top: 14px;
 }
-.prendas-list { display: grid; gap: 8px; margin-bottom: 8px; }
+.prendas-list { display: grid; gap: 14px; margin-bottom: 8px; }
+.prenda-card {
+  display: grid;
+  gap: 14px;
+  background: #fff;
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  padding: 14px;
+}
+.prenda-card.on { border-color: var(--mid); }
+.prenda-card.just-in { animation: rise 0.18s ease; }
+.prenda-card .notas-medidas {
+  border-top: 0;
+  margin: 0;
+  padding-top: 0;
+}
 .prenda-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto auto;
@@ -1086,6 +1101,25 @@ canvas.ink { height: 140px; }
   border-radius: 16px;
   padding: 8px 10px;
   min-height: 56px;
+}
+.prenda-card .prenda-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 12px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  min-height: 56px;
+}
+.prenda-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  flex: 1 0 100%;
+  gap: 28px;
+  margin: 6px 0 0;
 }
 .check.tiny { min-height: 36px; gap: 0; margin: 0; }
 .check.tiny input { width: 22px; height: 22px; }
@@ -1098,6 +1132,11 @@ canvas.ink { height: 140px; }
   padding: 4px 0;
   min-height: 40px;
 }
+.prenda-card .prenda-kind {
+  flex: 1 1 140px;
+  padding: 8px 0;
+  min-height: 48px;
+}
 .prenda-price, .btn-ghost.tiny {
   border: 0;
   background: transparent;
@@ -1106,7 +1145,14 @@ canvas.ink { height: 140px; }
   min-height: 40px;
   padding: 4px 6px;
 }
+.prenda-card .prenda-price,
+.prenda-card .btn-ghost.tiny {
+  min-height: 48px;
+  min-width: 48px;
+  padding: 8px 14px;
+}
 .btn-ghost.tiny { color: var(--muted); font-size: 1.2rem; }
+.prenda-card .btn-ghost.tiny { font-size: 1.35rem; }
 .color-wheel {
   position: relative;
   width: 44px;
@@ -1226,6 +1272,7 @@ canvas.ink { height: 140px; }
   .hoy-grid, .split, .arch-quick, .grid-2, .photo-row, .cards.two { grid-template-columns: 1fr; }
   .money-grid { grid-template-columns: 1fr; }
   .prenda-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .prenda-card .prenda-row { display: flex; }
   .g-icons { grid-template-columns: repeat(2, 1fr); }
   .arch-tabs { grid-template-columns: repeat(3, 1fr); }
   .dock-btn { font-size: 10px; }

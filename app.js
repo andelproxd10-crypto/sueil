@@ -119,6 +119,10 @@ const ui = {
   toast: "",
   inkOn: false,
   pickId: "",
+  garmentEditId: "",
+  noteGarmentId: "",
+  measureGarmentId: "",
+  justAddedId: "",
   iaDraft: "",
   iaBusy: false,
   iaError: "",
@@ -228,6 +232,7 @@ function normalizeJob(job) {
       photo: item.photo || "",
       price: item.price || 0,
       done: !!item.done,
+      measures: item.measures && typeof item.measures === "object" && !Array.isArray(item.measures) ? item.measures : {},
     };
     next.name = garmentTitle(next);
     return next;
@@ -937,6 +942,7 @@ function render() {
     </div>`;
   afterPaint();
   restoreFocus(mem);
+  ui.justAddedId = "";
 }
 
 function applyBody() {
@@ -1740,6 +1746,65 @@ function sketchDesc(job) {
   return String(job.type || "").trim() && !/^encargo$/i.test(job.type) ? job.type : "";
 }
 
+function visibleGarments(job) {
+  return (job && job.garments || []).filter((item) => item.kind || item.custom || item.photo || amount(item.price));
+}
+
+function findGarment(job, id) {
+  if (!job || !id) return null;
+  return (job.garments || []).find((item) => item.id === id) || null;
+}
+
+function activeGarment(job, list) {
+  const rows = list || visibleGarments(job);
+  return rows.find((item) => item.id === ui.pickId) || rows[rows.length - 1] || null;
+}
+
+function garmentMeasures(item) {
+  if (!item.measures || typeof item.measures !== "object" || Array.isArray(item.measures)) item.measures = {};
+  return item.measures;
+}
+
+function prendaBlockHtml(item, perGarment, activeId) {
+  const empty = item.id === "empty";
+  const selected = !empty && item.id === activeId;
+  const kindBtn = empty
+    ? `<button class="prenda-kind" type="button" data-action="agregar-prenda">Elegir prenda</button>`
+    : `<button class="prenda-kind" type="button" data-edit-garment="${esc(item.id)}">${esc(item.kind || item.custom ? garmentLabel(item) : "Elegir prenda")}</button>`;
+  const controls = `
+        <button class="color-wheel" type="button" data-pick-color="${esc(empty ? "" : item.id)}" aria-label="Color" title="Toca · abre cromático">
+          <span class="wheel"></span>
+          <span class="swatch mini" style="background:${escAttr(colorHex(item.color))}"></span>
+        </button>
+        ${empty ? `<span class="prenda-price">$0</span>` : `<button class="prenda-price" type="button" data-num="price" data-id="${esc(item.id)}">${esc(money(amount(item.price)))}</button>`}
+        ${empty ? "" : `<button class="btn-ghost tiny" type="button" data-drop-garment="${esc(item.id)}">×</button>`}`;
+  const row = `
+    <div class="prenda-row">
+      <label class="check tiny"><input type="checkbox" data-garment-done="${esc(item.id)}" ${item.done ? "checked" : ""} ${empty ? "disabled" : ""}></label>
+      ${kindBtn}
+      ${perGarment && !empty ? `<div class="prenda-actions">${controls}</div>` : controls}
+    </div>
+    ${perGarment && !empty && ui.pad && ui.pad.kind === "price" && ui.pad.id === item.id ? padBlock("price") : ""}`;
+  if (!perGarment || empty) return row;
+  const note = String(item.note || "").trim();
+  const photo = item.photo ? `<img class="shot" src="${escAttr(item.photo)}" alt="Foto prenda">` : "";
+  return `
+    <div class="prenda-card${selected ? " on" : ""}${item.id === ui.justAddedId ? " just-in" : ""}" data-select-garment="${esc(item.id)}">
+      ${row}
+      <div class="grid-2 notas-medidas">
+        <button class="soft-box" type="button" data-garment-notas="${esc(item.id)}">
+          <span class="meta">Notas</span>
+          <span>${esc(note || "Sin notas aún")}</span>
+        </button>
+        <button class="soft-box" type="button" data-garment-medidas="${esc(item.id)}">
+          <span class="meta">Medidas</span>
+          <span>Abrir medidas</span>
+        </button>
+      </div>
+      ${photo}
+    </div>`;
+}
+
 function encargoFormHtml() {
   // Layout literal del "Detalle de encargo" del sketch-circuito-encargo (también para Nuevo).
   const draft = ui.draft;
@@ -1748,10 +1813,27 @@ function encargoFormHtml() {
   const lookup = findSync(draft.person, draft.phone, "");
   const blocked = syncBlocks(lookup);
   const existing = state.jobs.some((item) => item.id === job.id);
-  const garments = (job.garments || []).filter((item) => item.kind || item.custom || item.photo || amount(item.price));
+  const perGarment = !!job.notesPerGarment;
+  const garments = visibleGarments(job);
+  const active = activeGarment(job, garments);
+  const rows = garments.length ? garments : [{ id: "empty", kind: "", custom: "", color: "", price: 0 }];
   const presupuesto = amount(job.presupuesto) || garments.reduce((sum, item) => sum + amount(item.price), 0);
   const urg = job.urgent ? amount(job.urgencyFee) || urgencyPrice() : 0;
   const totalPagar = Math.max(0, presupuesto + urg - amount(job.deposit));
+  const sharedTarget = active || garments[0] || null;
+  const sharedPreview = perGarment && garments.some((item) => item.photo) ? "" : (sharedTarget && sharedTarget.photo ? `<img class="shot" src="${escAttr(sharedTarget.photo)}" alt="Foto prenda">` : "");
+  const sharedPhoto = `
+    ${garments.length > 1 && sharedTarget ? `<p class="meta">${esc(garmentLabel(sharedTarget))}</p>` : ""}
+    ${photoButtons("garment", (sharedTarget && sharedTarget.id) || "")}
+    ${sharedPreview}`;
+  const noteActions = perGarment
+    ? (active
+      ? `<button class="btn-ghost" type="button" data-garment-notas="${esc(active.id)}">Notas</button>
+         <button class="btn-ghost" type="button" data-garment-medidas="${esc(active.id)}">Medidas</button>`
+      : `<button class="btn-ghost" type="button" data-action="notas">Notas</button>
+         <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>`)
+    : `<button class="btn-ghost" type="button" data-action="notas">Notas</button>
+       <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>`;
   return `
     ${closeBtn()}
     <p class="kicker">${existing ? "Detalle de encargo" : "Nuevo encargo"}</p>
@@ -1764,22 +1846,12 @@ function encargoFormHtml() {
     <div data-sync-slot="form">${syncBannerHtml(lookup, "form")}</div>
     <p class="field-label">Prendas</p>
     <div class="prendas-list">
-      ${(garments.length ? garments : [{ id: "empty", kind: "", custom: "", color: "", price: 0 }]).map((item) => `
-        <div class="prenda-row">
-          <label class="check tiny"><input type="checkbox" data-garment-done="${esc(item.id)}" ${item.done ? "checked" : ""} ${item.id === "empty" ? "disabled" : ""}></label>
-          <button class="prenda-kind" type="button" data-action="agregar-prenda">${esc(item.kind || item.custom ? garmentLabel(item) : "Elegir prenda")}</button>
-          <button class="color-wheel" type="button" data-pick-color="${esc(item.id === "empty" ? "" : item.id)}" aria-label="Color" title="Toca · abre cromático">
-            <span class="wheel"></span>
-            <span class="swatch mini" style="background:${escAttr(colorHex(item.color))}"></span>
-          </button>
-          ${item.id === "empty" ? `<span class="prenda-price">$0</span>` : `<button class="prenda-price" type="button" data-num="price" data-id="${esc(item.id)}">${esc(money(amount(item.price)))}</button>`}
-          ${item.id !== "empty" ? `<button class="btn-ghost tiny" type="button" data-drop-garment="${esc(item.id)}">×</button>` : ""}
-        </div>`).join("")}
+      ${rows.map((item) => prendaBlockHtml(item, perGarment, active && active.id)).join("")}
       <button class="btn sky add-prenda" type="button" data-action="agregar-prenda">+ Agregar prenda</button>
     </div>
-    ${photoButtons("garment", (garments[0] && garments[0].id) || ui.pickId || "")}
-    ${(garments[0] && garments[0].photo) ? `<img class="shot" src="${escAttr(garments[0].photo)}" alt="Foto prenda">` : ""}
-    ${ui.pad && ui.pad.kind === "price" ? padBlock("price") : ""}
+    ${sharedPhoto}
+    ${ui.pad && ui.pad.kind === "price" && (!perGarment || !rows.some((item) => item.id === ui.pad.id)) ? padBlock("price") : ""}
+    ${perGarment ? "" : `
     <div class="grid-2 notas-medidas">
       <button class="soft-box" type="button" data-action="notas">
         <span class="meta">Notas</span>
@@ -1789,7 +1861,7 @@ function encargoFormHtml() {
         <span class="meta">Medidas</span>
         <span>Abrir medidas</span>
       </button>
-    </div>
+    </div>`}
     <div class="grid-2 fechas-box">
       <label class="soft-box on">Fecha de entrega
         <input data-bind="job.dueDate" data-render="1" type="date" value="${esc(job.dueDate || "")}">
@@ -1814,8 +1886,7 @@ function encargoFormHtml() {
     ${syncSaveNote(lookup)}
     <div class="row wrap-actions">
       <button class="btn-ghost" type="button" data-action="recibo">Recibo</button>
-      <button class="btn-ghost" type="button" data-action="notas">Notas</button>
-      <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>
+      ${noteActions}
       ${existing ? `<button class="btn" type="button" data-action="entregar">${job.status === "entregado" ? "Reabrir" : "Marcar entregado"}</button>` : ""}
       <button class="btn" type="button" data-action="guardar-encargo" ${blocked ? "disabled" : ""}>${existing ? "Guardar" : "Guardar"}</button>
       <button class="btn plum" type="button" data-close="1">${existing ? "Cerrar" : "Cancelar"}</button>
@@ -1894,26 +1965,44 @@ function resumenHtml() {
 function notasHtml() {
   const job = moneyJob();
   if (!job) return `${closeBtn()}<p class="empty">No hay encargo.</p>`;
-  const live = !ui.draft || ui.overlay === "notas" && ui.backOverlay === "resumen";
+  const garment = findGarment(job, ui.noteGarmentId);
+  const live = !garment && (!ui.draft || ui.overlay === "notas" && ui.backOverlay === "resumen");
+  const value = garment ? (garment.note || "") : (job.note || "");
+  const bind = garment ? `data-garment-note="1"` : (live ? `data-live="note"` : `data-bind="job.note"`);
   return `
     ${closeBtn()}
     <h2>Notas</h2>
     <p class="meta">Hoja grande, con el teclado.</p>
-    <textarea class="note-sheet" data-keep="note" ${live ? `data-live="note"` : `data-bind="job.note"`}>${esc(job.note || "")}</textarea>
+    ${garment ? `<p class="who">${esc(garmentLabel(garment))}</p>` : ""}
+    <textarea class="note-sheet" data-keep="note" ${bind}>${esc(value)}</textarea>
     <div class="row"><button class="btn-ghost" type="button" data-action="lapiz">${ui.inkOn ? "Ocultar lápiz" : "Hoja con lápiz"}</button></div>
     ${ui.inkOn ? `<canvas class="pad" data-sheet></canvas><button class="btn-ghost" type="button" data-action="limpiar-lapiz">Limpiar lápiz</button>` : ""}
     <button class="btn" type="button" data-close="1">Listo</button>`;
 }
 
+function measureBag(job) {
+  if (!job) return {};
+  if (ui.measureGarmentId) {
+    const garment = findGarment(job, ui.measureGarmentId);
+    if (garment) return garmentMeasures(garment);
+    return {};
+  }
+  job.measures = job.measures || {};
+  return job.measures;
+}
+
 function medidasHtml() {
   const job = moneyJob();
   if (!job) return `${closeBtn()}<p class="empty">No hay encargo.</p>`;
+  const garment = findGarment(job, ui.measureGarmentId);
+  const bag = measureBag(job);
   return `
     ${closeBtn()}
     <h2>Medidas</h2>
+    ${garment ? `<p class="meta">${esc(garmentLabel(garment))}</p>` : ""}
     ${MEASURES.map(([key, label]) => `
       <button class="measure ${padOpen("measure", "", key) ? "on" : ""}" type="button" data-num="measure" data-key="${esc(key)}">
-        <span>${esc(label)}</span><b>${esc((job.measures && job.measures[key]) || "—")}</b>
+        <span>${esc(label)}</span><b>${esc(bag[key] || "—")}</b>
       </button>
       ${padOpen("measure", "", key) ? keypadHtml() : ""}`).join("")}
     <button class="btn" type="button" data-close="1">Listo</button>`;
@@ -2213,9 +2302,15 @@ function applyStatus(job, status) {
 function openEncargo(id, full) {
   const existing = id ? jobById(id) : null;
   const job = existing ? JSON.parse(JSON.stringify(existing)) : makeJob(ui.clientId || "");
+  if (!existing) job.notesPerGarment = true;
   const client = clientById(job.clientId);
   ui.jobId = job.id;
   if (job.clientId) ui.clientId = job.clientId;
+  ui.pickId = "";
+  ui.garmentEditId = "";
+  ui.noteGarmentId = "";
+  ui.measureGarmentId = "";
+  ui.justAddedId = "";
   ui.draft = {
     person: client ? client.name || "" : "",
     phone: client ? client.phone || "" : "",
@@ -2270,6 +2365,9 @@ function openOverlay(name, back) {
 function closeTop() {
   const nested = ["selector", "cromatico", "medidas", "notas", "recibo", "temario"];
   if (nested.includes(ui.overlay) && ui.backOverlay) {
+    if (ui.overlay === "notas") ui.noteGarmentId = "";
+    if (ui.overlay === "medidas") ui.measureGarmentId = "";
+    if (ui.overlay === "selector") ui.garmentEditId = "";
     ui.overlay = ui.backOverlay;
     ui.backOverlay = null;
     ui.pad = null;
@@ -2291,6 +2389,11 @@ function closeTop() {
   ui.fab = false;
   ui.inkOn = false;
   ui.syncBuffer = null;
+  ui.pickId = "";
+  ui.garmentEditId = "";
+  ui.noteGarmentId = "";
+  ui.measureGarmentId = "";
+  ui.justAddedId = "";
   sheetPaintKey = "";
   resetSync("");
   render();
@@ -2306,6 +2409,11 @@ function go(view) {
   ui.pad = null;
   ui.confirm = null;
   ui.syncBuffer = null;
+  ui.pickId = "";
+  ui.garmentEditId = "";
+  ui.noteGarmentId = "";
+  ui.measureGarmentId = "";
+  ui.justAddedId = "";
   if (view !== "clientas") ui.formError = "";
   render();
 }
@@ -2345,6 +2453,15 @@ function onField(event) {
     if (job) {
       job.note = el.value;
       persist();
+    }
+    return;
+  }
+  if (el.dataset.garmentNote != null) {
+    const job = moneyJob();
+    const garment = findGarment(job, ui.noteGarmentId);
+    if (garment) {
+      garment.note = el.value;
+      if (editingIsLive(job)) persist();
     }
     return;
   }
@@ -2436,8 +2553,8 @@ function onField(event) {
     if (ctx) noteSyncTyping(ctx.name, ctx.phone);
     patchSyncSlot();
   }
-  if (el.dataset.bind === "draft.custom" && ui.draft && ui.draft.job && ui.pickId) {
-    const item = ui.draft.job.garments.find((garment) => garment.id === ui.pickId);
+  if (el.dataset.bind === "draft.custom" && ui.draft && ui.draft.job && ui.garmentEditId) {
+    const item = ui.draft.job.garments.find((garment) => garment.id === ui.garmentEditId);
     if (item && item.kind === "Otro") item.custom = el.value;
   }
   // Solo re-montar para checkbox/fecha/hora o campos que lo piden; nunca en texto libre.
@@ -2450,7 +2567,15 @@ function onClick(event) {
     closeTop();
     return;
   }
-  if (!btn) return;
+  if (!btn) {
+    if (event.target.closest("input, label, textarea, a")) return;
+    const card = event.target.closest("[data-select-garment]");
+    if (card && card.dataset.selectGarment !== ui.pickId) {
+      ui.pickId = card.dataset.selectGarment;
+      render();
+    }
+    return;
+  }
   if (btn.dataset.close != null) { closeTop(); return; }
   if (btn.dataset.go) { go(btn.dataset.go); return; }
   if (btn.dataset.fab) { onFab(btn.dataset.fab); return; }
@@ -2482,13 +2607,16 @@ function onClick(event) {
     return;
   }
   if (btn.dataset.dropGarment) { dropGarment(btn.dataset.dropGarment); return; }
+  if (btn.dataset.editGarment) { beginEditGarment(btn.dataset.editGarment); return; }
+  if (btn.dataset.garmentNotas) { openGarmentNotas(btn.dataset.garmentNotas); return; }
+  if (btn.dataset.garmentMedidas) { openGarmentMedidas(btn.dataset.garmentMedidas); return; }
   if (btn.dataset.pickColor != null) {
     const id = btn.dataset.pickColor;
-    if (id) ui.pickId = id;
     const job = moneyJob();
-    const garment = currentGarment(job);
-    if (!garment) {
+    const garment = id ? findGarment(job, id) : null;
+    if (!garment || !(garment.kind || garment.custom || garment.photo)) {
       toast("Primero elige una prenda");
+      ui.garmentEditId = "";
       ui.pickGroup = null;
       openOverlay("selector", ui.overlay || "encargo");
       return;
@@ -2578,30 +2706,96 @@ function onSwitch(name) {
   else { setFlag(key, false); render(); }
 }
 
+function beginEditGarment(id) {
+  const job = ui.draft && ui.draft.job;
+  const item = findGarment(job, id);
+  if (!item) return;
+  ui.garmentEditId = item.id;
+  ui.pickId = item.id;
+  ui.pickGroup = null;
+  if (ui.draft) ui.draft.custom = item.kind === "Otro" ? (item.custom || "") : "";
+  openOverlay("selector", ui.overlay || "encargo");
+}
+
+function openGarmentNotas(id) {
+  const job = moneyJob();
+  const item = findGarment(job, id);
+  if (!item) {
+    toast("Primero elige una prenda");
+    return;
+  }
+  ui.pickId = item.id;
+  ui.noteGarmentId = item.id;
+  ui.measureGarmentId = "";
+  ui.inkOn = false;
+  openOverlay("notas");
+}
+
+function openGarmentMedidas(id) {
+  const job = moneyJob();
+  const item = findGarment(job, id);
+  if (!item) {
+    toast("Primero elige una prenda");
+    return;
+  }
+  ui.pickId = item.id;
+  ui.measureGarmentId = item.id;
+  ui.noteGarmentId = "";
+  garmentMeasures(item);
+  openOverlay("medidas");
+}
+
 function pickKind(kind) {
   if (!ui.draft || !ui.draft.job) openEncargo(ui.jobId, false);
   const job = ui.draft.job;
-  const custom = kind === "Otro" ? (ui.draft.custom || "") : "";
-  if (ui.pickId) {
-    const item = job.garments.find((garment) => garment.id === ui.pickId);
+  job.garments = job.garments || [];
+  const custom = kind === "Otro" ? String(ui.draft.custom || "").trim() : "";
+  const editingId = ui.garmentEditId;
+  ui.garmentEditId = "";
+  if (editingId) {
+    const item = job.garments.find((garment) => garment.id === editingId);
     if (item) {
       item.kind = kind;
       item.custom = custom;
       item.name = garmentTitle(item);
+      garmentMeasures(item);
+      ui.pickId = item.id;
+      ui.overlay = "encargo";
+      ui.backOverlay = null;
+      ui.pickGroup = null;
+      render();
+      return;
     }
-  } else {
-    const item = { id: uid(), kind, custom, color: "", note: "", photo: "", price: 0, done: false, name: kind };
-    job.garments.push(item);
-    ui.pickId = item.id;
   }
+  const item = {
+    id: uid(),
+    kind,
+    custom,
+    color: "",
+    note: "",
+    noteDrawing: "",
+    photo: "",
+    price: 0,
+    done: false,
+    name: kind,
+    measures: {},
+  };
+  job.garments.push(item);
+  ui.pickId = item.id;
+  ui.justAddedId = item.id;
   ui.overlay = "encargo";
   ui.backOverlay = null;
+  ui.pickGroup = null;
   render();
 }
 
 function dropGarment(id) {
   if (!ui.draft) return;
   ui.draft.job.garments = ui.draft.job.garments.filter((item) => item.id !== id);
+  if (ui.pickId === id) ui.pickId = "";
+  if (ui.garmentEditId === id) ui.garmentEditId = "";
+  if (ui.noteGarmentId === id) ui.noteGarmentId = "";
+  if (ui.measureGarmentId === id) ui.measureGarmentId = "";
   render();
 }
 
@@ -2741,7 +2935,8 @@ function openPad(btn) {
   if (kind === "presupuesto" && job) { value = String(job.presupuesto || ""); label = "Presupuesto"; }
   if (kind === "urgencyPrice") { value = String(urgencyPrice()); label = "Precio de urgencia"; }
   if (kind === "measure" && job) {
-    value = (job.measures && job.measures[btn.dataset.key]) || "";
+    const bag = measureBag(job);
+    value = bag[btn.dataset.key] || "";
     label = (MEASURES.find(([key]) => key === btn.dataset.key) || [, "Medida"])[1];
     // id vacío: padOpen("measure","",key) debe coincidir (pickId de prenda rompía el teclado)
     ui.pad = { kind, id: "", key: btn.dataset.key || "", value, label };
@@ -2767,8 +2962,13 @@ function writePad(value) {
   if (pad.kind === "urgency") job.urgencyFee = value;
   if (pad.kind === "presupuesto") job.presupuesto = value;
   if (pad.kind === "measure") {
-    job.measures = job.measures || {};
-    job.measures[pad.key] = value;
+    if (ui.measureGarmentId) {
+      const garment = findGarment(job, ui.measureGarmentId);
+      if (garment) garmentMeasures(garment)[pad.key] = value;
+    } else {
+      job.measures = job.measures || {};
+      job.measures[pad.key] = value;
+    }
   }
   if (pad.kind === "price") {
     const item = (job.garments || []).find((garment) => garment.id === pad.id);
@@ -2913,8 +3113,25 @@ function onAction(action) {
   if (action === "clientas-lista") { ui.clientId = null; render(); return; }
   if (action === "expandir" && ui.draft) { ui.draft.full = true; render(); return; }
   if (action === "abrir-completo") { openEncargo(ui.jobId, true); return; }
-  if (action === "notas") { ui.inkOn = false; openOverlay("notas"); return; }
-  if (action === "medidas") { openOverlay("medidas"); return; }
+  if (action === "notas") {
+    if (ui.draft && ui.draft.job && ui.draft.job.notesPerGarment && ui.overlay === "encargo") {
+      toast("Primero elige una prenda");
+      return;
+    }
+    ui.noteGarmentId = "";
+    ui.inkOn = false;
+    openOverlay("notas");
+    return;
+  }
+  if (action === "medidas") {
+    if (ui.draft && ui.draft.job && ui.draft.job.notesPerGarment && ui.overlay === "encargo") {
+      toast("Primero elige una prenda");
+      return;
+    }
+    ui.measureGarmentId = "";
+    openOverlay("medidas");
+    return;
+  }
   if (action === "recibo") { ui.sample = null; openOverlay("recibo"); return; }
   if (action === "color") {
     const job = moneyJob();
@@ -2931,6 +3148,8 @@ function onAction(action) {
   }
   if (action === "agregar-prenda") {
     ui.pickGroup = null;
+    ui.garmentEditId = "";
+    if (ui.draft) ui.draft.custom = "";
     openOverlay("selector", ui.overlay === "cromatico" ? (ui.backOverlay || "encargo") : (ui.overlay || "encargo"));
     return;
   }
@@ -2948,7 +3167,9 @@ function onAction(action) {
   if (action === "limpiar-lapiz") {
     const job = moneyJob();
     if (job) {
-      job.drawing = "";
+      const garment = findGarment(job, ui.noteGarmentId);
+      if (garment) garment.noteDrawing = "";
+      else job.drawing = "";
       if (editingIsLive(job)) persist();
       render();
     }
@@ -3461,7 +3682,7 @@ function readPhoto(input) {
       if (slot.part === "garment") {
         let item = (job.garments || []).find((garment) => garment.id === slot.id);
         if (!item) {
-          item = { id: uid(), kind: "", custom: "", color: "", note: "", price: 0, done: false, photo: "" };
+          item = { id: uid(), kind: "", custom: "", color: "", note: "", noteDrawing: "", price: 0, done: false, photo: "", measures: {} };
           job.garments = job.garments || [];
           job.garments.push(item);
         }
@@ -3488,6 +3709,12 @@ function afterPaint() {
 
 function setupPad(canvas, job) {
   if (!job) return;
+  const garment = findGarment(job, ui.noteGarmentId);
+  const readDrawing = () => (garment ? garment.noteDrawing : job.drawing) || "";
+  const writeDrawing = (data) => {
+    if (garment) garment.noteDrawing = data;
+    else job.drawing = data;
+  };
   const ctx = canvas.getContext("2d");
   const w = 1200;
   const h = 760;
@@ -3503,10 +3730,11 @@ function setupPad(canvas, job) {
     ctx.lineTo(w - 36, y);
     ctx.stroke();
   }
-  if (job.drawing) {
+  const stored = readDrawing();
+  if (stored) {
     const img = new Image();
     img.onload = () => ctx.drawImage(img, 0, 0, w, h);
-    img.src = job.drawing;
+    img.src = stored;
   }
   let drawing = false;
   const point = (event) => {
@@ -3533,7 +3761,7 @@ function setupPad(canvas, job) {
   const finish = () => {
     if (!drawing) return;
     drawing = false;
-    job.drawing = canvas.toDataURL("image/jpeg", 0.72);
+    writeDrawing(canvas.toDataURL("image/jpeg", 0.72));
     if (editingIsLive(job)) persist();
   };
   canvas.onpointerup = finish;
