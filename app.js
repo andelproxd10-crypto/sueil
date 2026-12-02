@@ -147,7 +147,6 @@ let cloudTimer = null;
 let ignoreRemoteUntil = 0;
 let paintKey = "";
 let iaMessages = [];
-let sheetPaintKey = "";
 let state = load();
 
 function isoFromDate(d) {
@@ -921,7 +920,7 @@ function render() {
     restoreFocus(mem);
     return;
   }
-  const sig = `${ui.view}|${ui.overlay || ""}|${ui.fab ? 1 : 0}|ia:${ui.iaBusy ? 1 : 0}:${iaMessages.length}`;
+  const sig = `${ui.view}|${ui.fab ? 1 : 0}|ia:${ui.iaBusy ? 1 : 0}:${iaMessages.length}`;
   const flip = sig !== paintKey;
   paintKey = sig;
   const bright = ui.brightness === 100 ? "" : `filter:brightness(${ui.brightness / 100})`;
@@ -1612,10 +1611,7 @@ function overlayHtml() {
   }[ui.overlay] || "";
   if (!body) return "";
   const wide = ui.overlay === "medidas" || ui.overlay === "notas" || ui.overlay === "selector" || ui.overlay === "tutorial" || ui.overlay === "encargo";
-  const sheetSig = `${ui.overlay || ""}|${wide ? 1 : 0}`;
-  const sheetAnim = sheetSig !== sheetPaintKey;
-  sheetPaintKey = sheetSig;
-  return `<div class="backdrop" data-backdrop="1"><section class="sheet ${wide ? "wide" : ""}${sheetAnim ? " sheet-in" : ""}" role="dialog">${body}</section></div>`;
+  return `<div class="backdrop" data-backdrop="1"><section class="sheet ${wide ? "wide" : ""}" role="dialog">${body}</section></div>`;
 }
 
 const TUTORIAL_STEPS = [
@@ -2394,7 +2390,6 @@ function closeTop() {
   ui.noteGarmentId = "";
   ui.measureGarmentId = "";
   ui.justAddedId = "";
-  sheetPaintKey = "";
   resetSync("");
   render();
 }
