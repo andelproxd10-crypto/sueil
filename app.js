@@ -1761,6 +1761,59 @@ function garmentMeasures(item) {
   return item.measures;
 }
 
+function garmentHasMeasures(item) {
+  return Object.values(garmentMeasures(item)).some((value) => String(value || "").trim());
+}
+
+function firstVisibleGarment(job) {
+  return visibleGarments(job)[0] || null;
+}
+
+function shownGarmentNote(job, garment) {
+  const own = String(garment && garment.note || "").trim();
+  if (own) return own;
+  if (!job || (job.garments || []).some((item) => String(item.note || "").trim())) return "";
+  const first = firstVisibleGarment(job);
+  if (first && garment && first.id === garment.id) return String(job.note || "").trim();
+  return "";
+}
+
+function adoptLegacyNote(job, garment) {
+  if (!job || !garment) return false;
+  let changed = false;
+  if (!String(garment.note || "").trim() && !(job.garments || []).some((item) => String(item.note || "").trim())) {
+    const first = firstVisibleGarment(job);
+    if (first && first.id === garment.id && String(job.note || "").trim()) {
+      garment.note = job.note;
+      changed = true;
+    }
+  }
+  if (!garment.noteDrawing && !(job.garments || []).some((item) => item.noteDrawing)) {
+    const first = firstVisibleGarment(job);
+    if (first && first.id === garment.id && job.drawing) {
+      garment.noteDrawing = job.drawing;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function adoptLegacyMeasures(job, garment) {
+  if (!job || !garment) return false;
+  if ((job.garments || []).some((item) => garmentHasMeasures(item))) return false;
+  const first = firstVisibleGarment(job);
+  if (!first || first.id !== garment.id) return false;
+  const legacy = job.measures || {};
+  if (!Object.values(legacy).some((value) => String(value || "").trim())) return false;
+  garment.measures = { ...legacy };
+  return true;
+}
+
+function garmentPhotoHtml(item) {
+  if (!item || item.id === "empty") return "";
+  return `${photoButtons("garment", item.id)}${item.photo ? `<img class="shot" src="${escAttr(item.photo)}" alt="Foto prenda">` : ""}`;
+}
+
 function prendaBlockHtml(item, perGarment, activeId) {
   const empty = item.id === "empty";
   const selected = !empty && item.id === activeId;
@@ -1781,9 +1834,9 @@ function prendaBlockHtml(item, perGarment, activeId) {
       ${perGarment && !empty ? `<div class="prenda-actions">${controls}</div>` : controls}
     </div>
     ${perGarment && !empty && ui.pad && ui.pad.kind === "price" && ui.pad.id === item.id ? padBlock("price") : ""}`;
-  if (!perGarment || empty) return row;
+  const photo = garmentPhotoHtml(item);
+  if (!perGarment || empty) return `${row}${photo}`;
   const note = String(item.note || "").trim();
-  const photo = item.photo ? `<img class="shot" src="${escAttr(item.photo)}" alt="Foto prenda">` : "";
   return `
     <div class="prenda-card${selected ? " on" : ""}${item.id === ui.justAddedId ? " just-in" : ""}" data-select-garment="${esc(item.id)}">
       ${row}
@@ -1816,12 +1869,7 @@ function encargoFormHtml() {
   const presupuesto = amount(job.presupuesto) || garments.reduce((sum, item) => sum + amount(item.price), 0);
   const urg = job.urgent ? amount(job.urgencyFee) || urgencyPrice() : 0;
   const totalPagar = Math.max(0, presupuesto + urg - amount(job.deposit));
-  const sharedTarget = active || garments[0] || null;
-  const sharedPreview = perGarment && garments.some((item) => item.photo) ? "" : (sharedTarget && sharedTarget.photo ? `<img class="shot" src="${escAttr(sharedTarget.photo)}" alt="Foto prenda">` : "");
-  const sharedPhoto = `
-    ${garments.length > 1 && sharedTarget ? `<p class="meta">${esc(garmentLabel(sharedTarget))}</p>` : ""}
-    ${photoButtons("garment", (sharedTarget && sharedTarget.id) || "")}
-    ${sharedPreview}`;
+  const sharedPhoto = garments.length ? "" : photoButtons("garment", "");
   const noteActions = perGarment
     ? (active
       ? `<button class="btn-ghost" type="button" data-garment-notas="${esc(active.id)}">Notas</button>
@@ -1946,12 +1994,26 @@ function resumenHtml() {
       </div>
     </div>
     <p class="who">Total ${esc(money(totalOf(job)))}</p>
+    <div class="prendas-list">
+      ${visibleGarments(job).map((item) => `
+        <div class="prenda-card">
+          <p class="who">${esc(garmentLabel(item))}</p>
+          <div class="grid-2 notas-medidas">
+            <button class="soft-box" type="button" data-garment-notas="${esc(item.id)}">
+              <span class="meta">Notas</span>
+              <span>${esc(shownGarmentNote(job, item) || "Sin notas aún")}</span>
+            </button>
+            <button class="soft-box" type="button" data-garment-medidas="${esc(item.id)}">
+              <span class="meta">Medidas</span>
+              <span>Abrir medidas</span>
+            </button>
+          </div>
+        </div>`).join("")}
+    </div>
     <div class="row wrap-actions">
       <button class="btn" type="button" data-action="abrir-completo">Abrir completo</button>
       <button class="btn-ghost" type="button" data-action="recibo">Recibo</button>
-      <button class="btn-ghost" type="button" data-action="notas">Notas</button>
       <button class="btn-ghost" type="button" data-close="1">Cerrar</button>
-      <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>
       <button class="btn plum" type="button" data-action="entregar">${job.status === "entregado" ? "Volver a activar" : "Marcar entregado"}</button>
       ${client ? `<button class="btn-ghost" type="button" data-open-client="${esc(client.id)}">Ficha</button>` : ""}
     </div>
@@ -2719,6 +2781,7 @@ function openGarmentNotas(id) {
     toast("Primero elige una prenda");
     return;
   }
+  if (adoptLegacyNote(job, item) && editingIsLive(job)) persist();
   ui.pickId = item.id;
   ui.noteGarmentId = item.id;
   ui.measureGarmentId = "";
@@ -2733,6 +2796,7 @@ function openGarmentMedidas(id) {
     toast("Primero elige una prenda");
     return;
   }
+  if (adoptLegacyMeasures(job, item) && editingIsLive(job)) persist();
   ui.pickId = item.id;
   ui.measureGarmentId = item.id;
   ui.noteGarmentId = "";
