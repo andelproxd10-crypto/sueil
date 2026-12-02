@@ -1785,6 +1785,7 @@ function adoptLegacyNote(job, garment) {
     const first = firstVisibleGarment(job);
     if (first && first.id === garment.id && String(job.note || "").trim()) {
       garment.note = job.note;
+      job.note = "";
       changed = true;
     }
   }
@@ -1792,6 +1793,7 @@ function adoptLegacyNote(job, garment) {
     const first = firstVisibleGarment(job);
     if (first && first.id === garment.id && job.drawing) {
       garment.noteDrawing = job.drawing;
+      job.drawing = "";
       changed = true;
     }
   }
@@ -1806,7 +1808,25 @@ function adoptLegacyMeasures(job, garment) {
   const legacy = job.measures || {};
   if (!Object.values(legacy).some((value) => String(value || "").trim())) return false;
   garment.measures = { ...legacy };
+  job.measures = {};
   return true;
+}
+
+function garmentNotesHtml(item) {
+  if (!item || item.id === "empty") return "";
+  const job = ui.draft && ui.draft.job;
+  const note = shownGarmentNote(job, item);
+  return `
+    <div class="grid-2 notas-medidas">
+      <button class="soft-box" type="button" data-garment-notas="${esc(item.id)}">
+        <span class="meta">Notas</span>
+        <span>${esc(note || "Sin notas aún")}</span>
+      </button>
+      <button class="soft-box" type="button" data-garment-medidas="${esc(item.id)}">
+        <span class="meta">Medidas</span>
+        <span>Abrir medidas</span>
+      </button>
+    </div>`;
 }
 
 function garmentPhotoHtml(item) {
@@ -1835,21 +1855,12 @@ function prendaBlockHtml(item, perGarment, activeId) {
     </div>
     ${perGarment && !empty && ui.pad && ui.pad.kind === "price" && ui.pad.id === item.id ? padBlock("price") : ""}`;
   const photo = garmentPhotoHtml(item);
-  if (!perGarment || empty) return `${row}${photo}`;
-  const note = String(item.note || "").trim();
+  const notes = garmentNotesHtml(item);
+  if (!perGarment || empty) return `${row}${notes}${photo}`;
   return `
     <div class="prenda-card${selected ? " on" : ""}${item.id === ui.justAddedId ? " just-in" : ""}" data-select-garment="${esc(item.id)}">
       ${row}
-      <div class="grid-2 notas-medidas">
-        <button class="soft-box" type="button" data-garment-notas="${esc(item.id)}">
-          <span class="meta">Notas</span>
-          <span>${esc(note || "Sin notas aún")}</span>
-        </button>
-        <button class="soft-box" type="button" data-garment-medidas="${esc(item.id)}">
-          <span class="meta">Medidas</span>
-          <span>Abrir medidas</span>
-        </button>
-      </div>
+      ${notes}
       ${photo}
     </div>`;
 }
@@ -1870,12 +1881,10 @@ function encargoFormHtml() {
   const urg = job.urgent ? amount(job.urgencyFee) || urgencyPrice() : 0;
   const totalPagar = Math.max(0, presupuesto + urg - amount(job.deposit));
   const sharedPhoto = garments.length ? "" : photoButtons("garment", "");
-  const noteActions = perGarment
-    ? (active
-      ? `<button class="btn-ghost" type="button" data-garment-notas="${esc(active.id)}">Notas</button>
-         <button class="btn-ghost" type="button" data-garment-medidas="${esc(active.id)}">Medidas</button>`
-      : `<button class="btn-ghost" type="button" data-action="notas">Notas</button>
-         <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>`)
+  const noteTarget = active || garments[0] || null;
+  const noteActions = noteTarget
+    ? `<button class="btn-ghost" type="button" data-garment-notas="${esc(noteTarget.id)}">Notas</button>
+       <button class="btn-ghost" type="button" data-garment-medidas="${esc(noteTarget.id)}">Medidas</button>`
     : `<button class="btn-ghost" type="button" data-action="notas">Notas</button>
        <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>`;
   return `
@@ -1895,17 +1904,6 @@ function encargoFormHtml() {
     </div>
     ${sharedPhoto}
     ${ui.pad && ui.pad.kind === "price" && (!perGarment || !rows.some((item) => item.id === ui.pad.id)) ? padBlock("price") : ""}
-    ${perGarment ? "" : `
-    <div class="grid-2 notas-medidas">
-      <button class="soft-box" type="button" data-action="notas">
-        <span class="meta">Notas</span>
-        <span>${esc(job.note || "Sin notas aún")}</span>
-      </button>
-      <button class="soft-box" type="button" data-action="medidas">
-        <span class="meta">Medidas</span>
-        <span>Abrir medidas</span>
-      </button>
-    </div>`}
     <div class="grid-2 fechas-box">
       <label class="soft-box on">Fecha de entrega
         <input data-bind="job.dueDate" data-render="1" type="date" value="${esc(job.dueDate || "")}">
@@ -2361,6 +2359,13 @@ function openEncargo(id, full) {
   const existing = id ? jobById(id) : null;
   const job = existing ? JSON.parse(JSON.stringify(existing)) : makeJob(ui.clientId || "");
   if (!existing) job.notesPerGarment = true;
+  else {
+    const first = firstVisibleGarment(job);
+    if (first) {
+      adoptLegacyNote(job, first);
+      adoptLegacyMeasures(job, first);
+    }
+  }
   const client = clientById(job.clientId);
   ui.jobId = job.id;
   if (job.clientId) ui.clientId = job.clientId;
