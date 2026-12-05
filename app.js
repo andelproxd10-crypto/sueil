@@ -146,6 +146,7 @@ let cloudReady = false;
 let cloudTimer = null;
 let ignoreRemoteUntil = 0;
 let paintKey = "";
+let paintedOverlay = null;
 let iaMessages = [];
 let state = load();
 
@@ -923,6 +924,8 @@ function render() {
   const sig = `${ui.view}|${ui.fab ? 1 : 0}|ia:${ui.iaBusy ? 1 : 0}:${iaMessages.length}`;
   const flip = sig !== paintKey;
   paintKey = sig;
+  const keepSheet = paintedOverlay && paintedOverlay === ui.overlay;
+  const sheetScroll = keepSheet ? (document.querySelector(".sheet")?.scrollTop || 0) : 0;
   const bright = ui.brightness === 100 ? "" : `filter:brightness(${ui.brightness / 100})`;
   root.innerHTML = `
     <div class="app ${ui.view === "menu" ? "app-menu" : ""}" style="${bright}">
@@ -940,6 +943,17 @@ function render() {
       <input id="gal" class="sr" type="file" accept="image/*" data-file="gal">
     </div>`;
   afterPaint();
+  const sheet = document.querySelector(".sheet");
+  if (sheet && keepSheet && sheetScroll) sheet.scrollTop = sheetScroll;
+  if (sheet && ui.overlay === "ventanilla" && ui.confirm && ui.confirm.kind === "job") {
+    const armed = document.querySelector(".ventanilla-actions [data-delete='job']");
+    if (armed) {
+      const sheetRect = sheet.getBoundingClientRect();
+      const rect = armed.getBoundingClientRect();
+      if (rect.bottom > sheetRect.bottom - 8) sheet.scrollTop += rect.bottom - sheetRect.bottom + 16;
+    }
+  }
+  paintedOverlay = ui.overlay || null;
   restoreFocus(mem);
   ui.justAddedId = "";
 }
@@ -1231,7 +1245,7 @@ function hoyJobCard(job) {
   return `
     <article class="card row-card">
       <span class="avatar soft">${svg(st === "listo" ? "check2" : st === "urgente" ? "alert" : "box")}</span>
-      <button class="hit" type="button" data-open-job="${esc(job.id)}">
+      <button class="hit" type="button" data-open-hoy="${esc(job.id)}">
         <div class="who">${esc(clientName(job))}</div>
         <div class="sub">— ${esc(garmentSummary(job))}</div>
       </button>
@@ -1592,6 +1606,7 @@ function overlayHtml() {
     "cita-detalle": citaDetalleHtml(),
     encargo: encargoFormHtml(),
     resumen: resumenHtml(),
+    ventanilla: ventanillaHtml(),
     selector: selectorHtml(),
     notas: notasHtml(),
     medidas: medidasHtml(),
@@ -2018,6 +2033,49 @@ function resumenHtml() {
     ${confirmBtn("job", job.id, "Eliminar encargo")}`;
 }
 
+function ventanillaGarment(job, item) {
+  const note = shownGarmentNote(job, item);
+  const photo = item.photo
+    ? `<img class="shot ventanilla-shot" src="${escAttr(item.photo)}" alt="Foto prenda">`
+    : "";
+  return `
+    <div class="prenda-card">
+      <p class="who">${esc(garmentLabel(item))}</p>
+      <button class="soft-box" type="button" data-garment-notas="${esc(item.id)}">
+        <span class="meta">Notas</span>
+        <span>${esc(note || "Sin notas aún")}</span>
+      </button>
+      ${photo}
+    </div>`;
+}
+
+function ventanillaHtml() {
+  const job = jobById(ui.jobId);
+  if (!job) return `${closeBtn()}<p class="empty">Ese encargo ya no está.</p>`;
+  const client = clientById(job.clientId);
+  const garments = visibleGarments(job);
+  const st = statusOf(job);
+  return `
+    ${closeBtn()}
+    <p class="kicker">Encargo</p>
+    <h2>${esc(client ? client.name : "Clienta")} ${job.picky ? `<span class="badge-cm">CM</span>` : ""}</h2>
+    <span class="pill ${esc(st)}">${esc(statusLabel(job))}</span>
+    <p class="meta">Entrega ${esc(shortDate(job.dueDate))} ${esc(job.dueTime || "")}</p>
+    <p class="meta">Evento ${esc(shortDate(job.eventDate))}</p>
+    <p class="who">Total ${esc(money(totalOf(job)))}</p>
+    ${garments.length
+      ? `<p class="field-label">Prendas</p><div class="prendas-list">${garments.map((item) => ventanillaGarment(job, item)).join("")}</div>`
+      : `<p class="who">${esc(garmentSummary(job))}</p>`}
+    <div class="ventanilla-actions">
+      <button class="btn" type="button" data-action="editar-encargo">Editar encargo</button>
+      <button class="btn-ghost" type="button" data-action="recibo">Recibo</button>
+      <button class="btn" type="button" data-action="entregar">${job.status === "entregado" ? "Volver a activar" : "Marcar entregado"}</button>
+      <button class="btn" type="button" data-action="abrir-completo">Abrir información completa</button>
+      ${client ? `<button class="btn-ghost" type="button" data-open-client="${esc(client.id)}">Ficha</button>` : ""}
+      ${confirmBtn("job", job.id, "Eliminar encargo")}
+    </div>`;
+}
+
 function notasHtml() {
   const job = moneyJob();
   if (!job) return `${closeBtn()}<p class="empty">No hay encargo.</p>`;
@@ -2305,7 +2363,7 @@ function keypadHtml() {
 
 function moneyJob() {
   if (ui.sample) return ui.sample;
-  if (ui.draft && ui.draft.job && ui.overlay !== "resumen" && ui.overlay !== "cita" && ui.overlay !== "cita-detalle") return ui.draft.job;
+  if (ui.draft && ui.draft.job && ui.overlay !== "resumen" && ui.overlay !== "ventanilla" && ui.overlay !== "cita" && ui.overlay !== "cita-detalle") return ui.draft.job;
   return jobById(ui.jobId);
 }
 
@@ -2645,6 +2703,7 @@ function onClick(event) {
   if (btn.dataset.urg) { ui.urgSort = btn.dataset.urg; render(); return; }
   if (btn.dataset.pend) { ui.pendHub = btn.dataset.pend; render(); return; }
   if (btn.dataset.arch) { ui.archTab = btn.dataset.arch; render(); return; }
+  if (btn.dataset.openHoy) { openVentanilla(btn.dataset.openHoy); return; }
   if (btn.dataset.openJob) { openResumen(btn.dataset.openJob); return; }
   if (btn.dataset.openAppt) { openAppt(btn.dataset.openAppt); return; }
   if (btn.dataset.openClient) { openClient(btn.dataset.openClient); return; }
@@ -2708,6 +2767,24 @@ function onFab(action) {
   if (action === "encargos" || action === "archivos" || action === "ajustes" || action === "clientas") go(action);
 }
 
+function openVentanilla(id) {
+  const job = jobById(id);
+  if (!job) return;
+  ui.jobId = job.id;
+  ui.clientId = job.clientId || null;
+  ui.draft = null;
+  ui.sample = null;
+  ui.cita = null;
+  ui.confirm = null;
+  ui.pad = null;
+  ui.noteGarmentId = "";
+  ui.measureGarmentId = "";
+  ui.overlay = "ventanilla";
+  ui.backOverlay = null;
+  ui.fab = false;
+  render();
+}
+
 function openResumen(id) {
   const job = jobById(id);
   if (!job) return;
@@ -2753,7 +2830,7 @@ function onPill(id) {
     render();
     return;
   }
-  openResumen(id);
+  openVentanilla(id);
 }
 
 function onSwitch(name) {
@@ -3176,6 +3253,7 @@ function onAction(action) {
   if (action === "cita-de-clienta") { openCita(null); return; }
   if (action === "clientas-lista") { ui.clientId = null; render(); return; }
   if (action === "expandir" && ui.draft) { ui.draft.full = true; render(); return; }
+  if (action === "editar-encargo") { openEncargo(ui.jobId, true); return; }
   if (action === "abrir-completo") { openEncargo(ui.jobId, true); return; }
   if (action === "notas") {
     if (ui.draft && ui.draft.job && ui.draft.job.notesPerGarment && ui.overlay === "encargo") {

@@ -1040,6 +1040,28 @@ canvas.ink { height: 140px; }
 }
 .resumen-dates { text-align: right; color: var(--muted); font-size: 0.95rem; line-height: 1.35; }
 .wrap-actions { flex-wrap: wrap; }
+.ventanilla-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+.ventanilla-actions > .btn,
+.ventanilla-actions > .btn-ghost {
+  width: 100%;
+  min-height: 64px;
+  font-size: 1.2rem;
+}
+.ventanilla-actions > .row .btn,
+.ventanilla-actions > .row .btn-ghost {
+  min-height: 64px;
+  font-size: 1.2rem;
+}
+.shot.ventanilla-shot {
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  margin-top: 8px;
+}
 
 /* Detalle / Nuevo encargo (sketch circuito) */
 .detalle-title {
