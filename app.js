@@ -1441,7 +1441,7 @@ function clientasHtml() {
 
 function clientRow(client, on) {
   return `
-    <article class="card row-card" style="${on ? "background:#e7f6f4" : ""}">
+    <article class="card row-card" style="${on ? "background:#def9f5" : ""}">
       <span class="avatar ${on ? "plum" : ""}">${esc(initials(client.name))}</span>
       <button class="hit" type="button" data-open-client="${esc(client.id)}">
         <div class="who">${esc(client.name || "Sin nombre")}</div>
@@ -2145,7 +2145,7 @@ function reciboHtml() {
 function cromaticoHtml() {
   const job = moneyJob();
   const garment = currentGarment(job);
-  const hex = colorHex(garment && garment.color) || "#103f63";
+  const hex = colorHex(garment && garment.color) || "#093b61";
   if (!garment) {
     return `
       ${closeBtn()}
@@ -2160,7 +2160,7 @@ function cromaticoHtml() {
     <div class="swatches">
       ${COLORS.map(([name, hexValue]) => `<button class="swatch ${garment.color === name || garment.color === hexValue ? "on" : ""}" type="button" data-swatch="${esc(name)}" style="background:${hexValue}" aria-label="${esc(name)}"></button>`).join("")}
     </div>
-    <label>Rueda<input type="color" data-hue value="${esc(hex.startsWith("#") ? hex : "#103f63")}"></label>
+    <label>Rueda<input type="color" data-hue value="${esc(hex.startsWith("#") ? hex : "#093b61")}"></label>
     <p class="meta color-chosen">Elegido: ${esc(garment.color || "ninguno")}</p>
     <button class="btn" type="button" data-close="1">Listo</button>`;
 }
@@ -3862,9 +3862,9 @@ function setupPad(canvas, job) {
   const h = 760;
   canvas.width = w;
   canvas.height = h;
-  ctx.fillStyle = "#c3e0e5";
+  ctx.fillStyle = "#b4e6ee";
   ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = "#69adc6";
+  ctx.strokeStyle = "#45b2da";
   ctx.lineWidth = 1;
   for (let y = 56; y < h; y += 40) {
     ctx.beginPath();
@@ -3893,7 +3893,7 @@ function setupPad(canvas, job) {
   canvas.onpointermove = (event) => {
     if (!drawing) return;
     const p = point(event);
-    ctx.strokeStyle = "#103f63";
+    ctx.strokeStyle = "#093b61";
     ctx.lineWidth = event.pointerType === "pen" ? 2.4 : 3.2;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
