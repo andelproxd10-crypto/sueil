@@ -139,12 +139,23 @@ const ui = {
   freshStudentId: "",
   badCode: false,
   codeError: "",
+  clientBack: "",
 };
 
 let db = null;
 let cloudReady = false;
+let cloudOff = false;
 let cloudTimer = null;
-let ignoreRemoteUntil = 0;
+let cloudPushing = false;
+let cloudAgain = false;
+let cloudPulling = false;
+let cloudPullWaiting = false;
+let cloudWatching = false;
+const SYNC_AT = "sueil-v2-at";
+const SYNC_REV = "sueil-v2-rev";
+const SYNC_DIRTY = "sueil-v2-dirty";
+let cloudBaseAt = "";
+let cloudBaseRev = 0;
 let paintKey = "";
 let paintedOverlay = null;
 let iaMessages = [];
@@ -266,13 +277,101 @@ function load() {
   return shapeState(data);
 }
 
+function storageGet(key) {
+  try { return localStorage.getItem(key) || ""; } catch (err) { return ""; }
+}
+
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (err) { console.warn(err); }
+}
+
+function storageDel(key) {
+  try { localStorage.removeItem(key); } catch (err) { console.warn(err); }
+}
+
+cloudBaseAt = storageGet(SYNC_AT);
+cloudBaseRev = Number(storageGet(SYNC_REV)) || 0;
+
+function stampMs(value) {
+  const ms = Date.parse(value || "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function rowRev(row) {
+  const n = Number(row && row.data && row.data.syncRev);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function isDirty() {
+  return storageGet(SYNC_DIRTY) === "1";
+}
+
+function markDirty() {
+  storageSet(SYNC_DIRTY, "1");
+}
+
+function clearDirty() {
+  storageDel(SYNC_DIRTY);
+}
+
+function storeBase(at, rev) {
+  cloudBaseAt = at || "";
+  cloudBaseRev = Number(rev) || 0;
+  if (cloudBaseAt) storageSet(SYNC_AT, cloudBaseAt);
+  else storageDel(SYNC_AT);
+  if (cloudBaseRev) storageSet(SYNC_REV, String(cloudBaseRev));
+  else storageDel(SYNC_REV);
+}
+
+// Sin versión guardada, o con una más vieja que la nube, manda la nube.
+function cloudIsAhead(row) {
+  if (!row) return false;
+  if (!cloudBaseAt && !cloudBaseRev) return true;
+  const remoteRev = rowRev(row);
+  if (remoteRev > cloudBaseRev) return true;
+  if (remoteRev < cloudBaseRev) return false;
+  return stampMs(row.updated_at) > stampMs(cloudBaseAt);
+}
+
+function rememberCloud(row) {
+  storeBase(row && row.updated_at ? String(row.updated_at) : "", rowRev(row));
+  clearDirty();
+}
+
+function workshopGone() {
+  if (ui.jobId && !jobById(ui.jobId)) ui.jobId = null;
+  if (ui.clientId && !clientById(ui.clientId)) ui.clientId = null;
+  if (ui.apptId && !state.appointments.some((item) => item.id === ui.apptId)) ui.apptId = null;
+  if (ui.overlay === "resumen" || ui.overlay === "ventanilla") {
+    if (!ui.jobId) ui.overlay = null;
+  }
+  if (ui.overlay === "cita-detalle" && !ui.apptId) ui.overlay = null;
+  if (ui.overlay === "cita" && ui.cita && ui.cita.id && !state.appointments.some((item) => item.id === ui.cita.id)) {
+    ui.overlay = null;
+    ui.cita = null;
+  }
+}
+
+function applyCloudRow(row) {
+  const raw = row && row.data && typeof row.data === "object" ? row.data : emptyWorkshop();
+  const next = shapeState(raw);
+  const changed = JSON.stringify(state) !== JSON.stringify(next);
+  state = next;
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (err) { console.warn(err); }
+  rememberCloud(row || {});
+  workshopGone();
+  return changed;
+}
+
 function persist() {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch (err) {
     alert("No cupo la copia en este aparato. Quita una foto grande o guarda una copia.");
   }
-  if (cloudReady) {
+  if (DEMO_MODE) return;
+  if (cloudBaseAt || cloudBaseRev) markDirty();
+  if (cloudReady && db) {
     clearTimeout(cloudTimer);
     cloudTimer = setTimeout(pushCloud, 700);
   }
@@ -299,7 +398,7 @@ function shapeState(data) {
 
 function hasWork(data) {
   data = data || {};
-  return (data.clients || []).length + (data.jobs || []).length + (data.appointments || []).length > 0;
+  return (data.clients || []).length + (data.jobs || []).length + (data.appointments || []).length + (data.students || []).length > 0;
 }
 
 function cloudMessage(error) {
@@ -316,27 +415,148 @@ function tableMissing(error) {
   return msg.includes("PGRST205") || msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("404");
 }
 
+async function fetchCloudRow() {
+  return db.from("workshop").select("data, updated_at").eq("id", 1).maybeSingle();
+}
+
+function savedRow(result) {
+  if (!result || result.error) return null;
+  if (Array.isArray(result.data)) return result.data[0] || null;
+  return result.data || null;
+}
+
+async function writeCloud() {
+  const snapshot = JSON.parse(JSON.stringify(state));
+  const { data: row, error } = await fetchCloudRow();
+  if (error) {
+    console.warn(error);
+    return "error";
+  }
+  if (row && cloudIsAhead(row)) {
+    const changed = applyCloudRow(row);
+    if (changed && ui.cloud !== "conectando" && ui.cloud !== "entrar") render();
+    return "done";
+  }
+  if (!row && !hasWork(snapshot)) return "done";
+  const baseRev = row ? rowRev(row) : 0;
+  snapshot.syncRev = baseRev + 1;
+  const stamp = new Date().toISOString();
+  let query;
+  if (!row) {
+    query = db.from("workshop").insert({
+      id: 1,
+      data: snapshot,
+      updated_at: stamp,
+    }).select("data, updated_at");
+  } else {
+    query = db.from("workshop").update({
+      data: snapshot,
+      updated_at: stamp,
+    }).eq("id", 1);
+    if (row.updated_at) query = query.eq("updated_at", row.updated_at);
+    if (baseRev > 0) query = query.eq("data->>syncRev", String(baseRev));
+    query = query.select("data, updated_at");
+  }
+  const result = await query;
+  if (result.error) {
+    console.warn(result.error);
+    if (!row) {
+      const again = await fetchCloudRow();
+      if (!again.error && again.data && cloudIsAhead(again.data)) {
+        const changed = applyCloudRow(again.data);
+        if (changed && ui.cloud !== "conectando" && ui.cloud !== "entrar") render();
+      }
+    }
+    return "error";
+  }
+  const saved = savedRow(result);
+  if (!saved) {
+    const again = await fetchCloudRow();
+    const sameAt = String((again.data && again.data.updated_at) || "") === String(row && row.updated_at || "");
+    const sameRev = rowRev(again.data) === (row ? rowRev(row) : 0);
+    if (!again.error && again.data && !(sameAt && sameRev)) {
+      const changed = applyCloudRow(again.data);
+      if (changed && ui.cloud !== "conectando" && ui.cloud !== "entrar") render();
+      return "done";
+    }
+    return "error";
+  }
+  const rev = rowRev(saved) || snapshot.syncRev;
+  storeBase(saved.updated_at ? String(saved.updated_at) : stamp, rev);
+  state.syncRev = cloudBaseRev;
+  if (JSON.stringify(state) !== JSON.stringify(snapshot)) {
+    markDirty();
+    return "again";
+  }
+  clearDirty();
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (err) { console.warn(err); }
+  return "done";
+}
+
 async function pushCloud() {
-  if (!cloudReady || !db) return;
-  ignoreRemoteUntil = Date.now() + 3000;
-  const { error } = await db.from("workshop").upsert({
-    id: 1,
-    data: state,
-    updated_at: new Date().toISOString(),
-  });
-  if (error) console.warn(error);
+  if (!db || DEMO_MODE) return;
+  if (cloudPushing) {
+    cloudAgain = true;
+    return;
+  }
+  cloudPushing = true;
+  clearTimeout(cloudTimer);
+  let status = "done";
+  try {
+    let guard = 0;
+    do {
+      cloudAgain = false;
+      status = await writeCloud();
+    } while (status === "again" && guard++ < 3);
+  } catch (err) {
+    console.warn(err);
+    status = "error";
+  } finally {
+    cloudPushing = false;
+  }
+  if (cloudPullWaiting) {
+    cloudPullWaiting = false;
+    await pullCloud();
+    return;
+  }
+  if ((cloudAgain || status === "again") && isDirty() && cloudReady) {
+    clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(pushCloud, 700);
+  }
 }
 
 async function pullCloud() {
-  const { data, error } = await db.from("workshop").select("data").eq("id", 1).maybeSingle();
-  if (error) return error;
-  if (data && hasWork(data.data)) {
-    state = shapeState(data.data);
-    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (err) { console.warn(err); }
-  } else if (hasWork(state)) {
-    await pushCloud();
+  if (!db || DEMO_MODE) return null;
+  if (cloudPushing || cloudPulling) {
+    cloudPullWaiting = true;
+    return null;
   }
-  return null;
+  cloudPulling = true;
+  let follow = false;
+  let result = null;
+  try {
+    const { data, error } = await fetchCloudRow();
+    if (error) {
+      console.warn(error);
+      result = error;
+    } else if (!data) {
+      follow = hasWork(state);
+    } else if (cloudIsAhead(data)) {
+      // Un aparato con copia vieja baja la nube. No la vuelve a subir.
+      const changed = applyCloudRow(data);
+      if (changed && ui.cloud !== "conectando" && ui.cloud !== "entrar") render();
+    } else if (isDirty()) {
+      follow = true;
+    }
+  } finally {
+    cloudPulling = false;
+  }
+  if (follow) await pushCloud();
+  else if (cloudPullWaiting) {
+    cloudPullWaiting = false;
+    return pullCloud();
+  }
+  return result;
 }
 
 async function joinFamily() {
@@ -358,31 +578,51 @@ async function joinFamily() {
 }
 
 function watchCloud() {
+  if (!db || cloudWatching) return;
+  cloudWatching = true;
   db.channel("sueil-workshop")
-    .on("postgres_changes", { event: "*", schema: "public", table: "workshop", filter: "id=eq.1" }, (payload) => {
-      if (Date.now() < ignoreRemoteUntil || !payload.new?.data) return;
-      state = shapeState(payload.new.data);
-      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (err) { console.warn(err); }
-      render();
+    .on("postgres_changes", { event: "*", schema: "public", table: "workshop", filter: "id=eq.1" }, () => {
+      pullCloud();
     })
     .subscribe();
+}
+
+async function refreshCloud() {
+  if (DEMO_MODE || cloudOff || !db || ui.cloud === "entrar" || ui.cloud === "conectando") return;
+  const err = await pullCloud();
+  if (err) return;
+  const wasReady = cloudReady;
+  cloudReady = true;
+  watchCloud();
+  if (!wasReady) render();
 }
 
 async function openCloudSession() {
   const joined = await joinFamily();
   if (joined === "missing") {
     cloudReady = false;
+    cloudOff = true;
     ui.cloud = "";
     render();
     return;
   }
   if (joined !== "ok") return;
-  await pullCloud();
+  const err = await pullCloud();
+  if (err) {
+    cloudReady = false;
+    ui.cloud = "";
+    render();
+    return;
+  }
   cloudReady = true;
   ui.cloud = "";
   watchCloud();
   checkAvisos();
   render();
+  if (isDirty() || (!cloudBaseAt && !cloudBaseRev && hasWork(state))) {
+    clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(pushCloud, 700);
+  }
 }
 
 async function cloudEnter(data, create) {
@@ -945,17 +1185,28 @@ function render() {
   afterPaint();
   const sheet = document.querySelector(".sheet");
   if (sheet && keepSheet && sheetScroll) sheet.scrollTop = sheetScroll;
-  if (sheet && ui.overlay === "ventanilla" && ui.confirm && ui.confirm.kind === "job") {
-    const armed = document.querySelector(".ventanilla-actions [data-delete='job']");
-    if (armed) {
-      const sheetRect = sheet.getBoundingClientRect();
-      const rect = armed.getBoundingClientRect();
-      if (rect.bottom > sheetRect.bottom - 8) sheet.scrollTop += rect.bottom - sheetRect.bottom + 16;
-    }
-  }
+  revealConfirm();
   paintedOverlay = ui.overlay || null;
   restoreFocus(mem);
   ui.justAddedId = "";
+}
+
+function revealConfirm() {
+  if (!ui.confirm || !ui.confirm.kind || ui.confirm.id == null) return;
+  const kind = ui.confirm.kind;
+  const id = String(ui.confirm.id);
+  const buttons = document.querySelectorAll("[data-delete]");
+  let armed = null;
+  for (let i = 0; i < buttons.length; i += 1) {
+    if (buttons[i].dataset.delete === kind && buttons[i].dataset.id === id) armed = buttons[i];
+  }
+  if (!armed) return;
+  const scroller = armed.closest(".sheet") || armed.closest(".scroll-pane");
+  if (!scroller) return;
+  const sRect = scroller.getBoundingClientRect();
+  const rect = armed.getBoundingClientRect();
+  if (rect.bottom > sRect.bottom - 8) scroller.scrollTop += rect.bottom - sRect.bottom + 24;
+  else if (rect.top < sRect.top + 8) scroller.scrollTop -= sRect.top + 8 - rect.top;
 }
 
 function applyBody() {
@@ -1518,7 +1769,7 @@ function archivoList() {
     if (!list.length) return `<p class="empty">Nada en citas.</p>`;
     return list.map((a) => {
       const job = jobById(a.jobId);
-      return `<button class="card" type="button" data-open-appt="${esc(a.id)}"><div class="who">${esc(job ? clientName(job) : "Cita")}</div><div class="sub">${esc(shortDate(a.date))} · ${esc(a.time)} · ${esc(a.kind || "")}</div></button>`;
+      return `<button class="card" type="button" data-open-cita="${esc(a.id)}"><div class="who">${esc(job ? clientName(job) : "Cita")}</div><div class="sub">${esc(shortDate(a.date))} · ${esc(a.time)} · ${esc(a.kind || "")}</div></button>`;
     }).join("");
   }
   let jobs = state.jobs;
@@ -1742,7 +1993,8 @@ function citaDetalleHtml() {
       <button class="btn-ghost" type="button" data-action="editar-cita">Editar</button>
       <button class="btn" type="button" data-action="cita-hecha">${appt.done ? "Reabrir" : "Marcar hecha"}</button>
       <button class="btn-ghost" type="button" data-close="1">Cerrar</button>
-    </div>`;
+    </div>
+    ${confirmBtn("appt", appt.id, "Eliminar cita")}`;
 }
 
 function sketchTipo(job) {
@@ -2534,7 +2786,10 @@ function go(view) {
   ui.noteGarmentId = "";
   ui.measureGarmentId = "";
   ui.justAddedId = "";
-  if (view !== "clientas") ui.formError = "";
+  if (view !== "clientas") {
+    ui.formError = "";
+    ui.clientBack = "";
+  }
   render();
 }
 
@@ -2703,6 +2958,7 @@ function onClick(event) {
   if (btn.dataset.urg) { ui.urgSort = btn.dataset.urg; render(); return; }
   if (btn.dataset.pend) { ui.pendHub = btn.dataset.pend; render(); return; }
   if (btn.dataset.arch) { ui.archTab = btn.dataset.arch; render(); return; }
+  if (btn.dataset.openCita) { openCitaArchivo(btn.dataset.openCita); return; }
   if (btn.dataset.openHoy) { openVentanilla(btn.dataset.openHoy); return; }
   if (btn.dataset.openJob) { openResumen(btn.dataset.openJob); return; }
   if (btn.dataset.openAppt) { openAppt(btn.dataset.openAppt); return; }
@@ -2798,6 +3054,20 @@ function openResumen(id) {
   render();
 }
 
+function openCitaArchivo(id) {
+  const appt = state.appointments.find((item) => item.id === id);
+  if (!appt) return;
+  ui.apptId = appt.id;
+  ui.confirm = null;
+  ui.draft = null;
+  ui.sample = null;
+  ui.pad = null;
+  ui.overlay = "cita-detalle";
+  ui.backOverlay = null;
+  ui.fab = false;
+  render();
+}
+
 function openAppt(id) {
   const appt = state.appointments.find((item) => item.id === id);
   ui.apptId = id;
@@ -2812,6 +3082,7 @@ function openAppt(id) {
 }
 
 function openClient(id) {
+  ui.clientBack = ui.view === "archivos" ? "archivos" : "";
   ui.clientId = id;
   ui.view = "clientas";
   ui.overlay = null;
@@ -3205,6 +3476,7 @@ function onDelete(kind, id) {
 function removeAppt(id) {
   state.appointments = state.appointments.filter((item) => item.id !== id);
   ui.overlay = null;
+  ui.apptId = null;
   persist();
   render();
 }
@@ -3226,7 +3498,8 @@ function removeClient(id) {
   ui.clientId = null;
   ui.jobId = null;
   ui.overlay = null;
-  ui.view = "clientas";
+  ui.view = ui.clientBack === "archivos" ? "archivos" : "clientas";
+  ui.clientBack = "";
   persist();
   render();
 }
@@ -3922,6 +4195,17 @@ function boot() {
   startCloud();
   registerWorker();
   setInterval(checkAvisos, 60000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      if (!DEMO_MODE && isDirty() && db && cloudReady) pushCloud();
+      return;
+    }
+    refreshCloud();
+  });
+  window.addEventListener("online", refreshCloud);
+  window.addEventListener("pagehide", () => {
+    if (!DEMO_MODE && isDirty() && db && cloudReady) pushCloud();
+  });
   try {
     if (localStorage.getItem("sueil-tutorial-visto") !== "1") {
       setTimeout(() => {
