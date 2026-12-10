@@ -49,7 +49,7 @@ const TEMARIO = [
   "Entrega y cuidado",
 ];
 
-const CITA_KINDS = ["Prueba", "Medidas", "Entrega", "Alteración"];
+const CITA_KINDS = ["Prueba", "Medidas", "Entrega", "Alteración", "Consulta", "Otro"];
 
 const MEASURES = [
   ["escote", "L. Escote DTE"],
@@ -898,11 +898,43 @@ function urgencyPrice() {
   return amount(state.params && state.params.urgencyPrice) || 40;
 }
 
+function garmentsCost(job) {
+  return (job && job.garments || []).reduce((sum, item) => sum + amount(item && item.price), 0);
+}
+
+function orderCost(job) {
+  if (!job) return 0;
+  const quoted = amount(job.presupuesto);
+  const fromGarments = garmentsCost(job);
+  if (job.costIsQuote && quoted) return quoted;
+  if (fromGarments) return fromGarments;
+  return quoted;
+}
+
 function totalOf(job) {
   if (!job) return 0;
   const extra = job.urgent ? amount(job.urgencyFee) : 0;
-  const price = (job.garments || []).reduce((sum, item) => sum + amount(item.price), 0);
-  return price + extra;
+  return orderCost(job) + extra;
+}
+
+function receiptPrice(job, item) {
+  const own = amount(item && item.price);
+  if (own) return own;
+  if (garmentsCost(job)) return 0;
+  const first = (job.garments || []).find((g) => g.kind || g.custom || g.photo) || (job.garments || [])[0];
+  if (first && item && first.id === item.id) return orderCost(job);
+  return 0;
+}
+
+function dayPart(value) {
+  const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : "";
+}
+
+function timePart(value) {
+  const match = String(value || "").match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return "";
+  return `${String(match[1]).padStart(2, "0")}:${match[2]}`;
 }
 
 function dueOf(job) {
@@ -1010,16 +1042,17 @@ function apptUrgent(appt) {
 
 function sortCitas(list) {
   return [...list].sort((a, b) => {
-    const rank = Number(apptUrgent(b)) - Number(apptUrgent(a));
-    if (rank) return rank;
-    if (a.date !== b.date) return String(a.date).localeCompare(String(b.date));
-    return String(a.time || "").localeCompare(String(b.time || ""));
+    const byDate = String(a.date || "").localeCompare(String(b.date || ""));
+    if (byDate) return byDate;
+    const byTime = (timePart(a.time) || "99:99").localeCompare(timePart(b.time) || "99:99");
+    if (byTime) return byTime;
+    return Number(apptUrgent(b)) - Number(apptUrgent(a));
   });
 }
 
 function hoyCitas(dayIso) {
   const day = dayIso || addDays(0);
-  return state.appointments.filter((a) => a.date === day).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  return sortCitas(state.appointments.filter((a) => a.date === day));
 }
 
 function hoyJobs(dayIso) {
@@ -1480,13 +1513,14 @@ function hoyHtml() {
 function citaTimeline(appt) {
   const job = jobById(appt.jobId);
   const name = job ? clientName(job) : "Cita";
+  const work = job ? garmentSummary(job) : "";
   return `
     <li>
       <time>${esc(appt.time || "")}</time>
       <div class="rail"><span></span></div>
       <button class="t-card ${appt.done ? "done" : ""}" type="button" data-open-appt="${esc(appt.id)}">
         <div class="who">${esc(name)}</div>
-        <div class="sub">— ${esc(appt.kind || "Cita")}</div>
+        <div class="sub">— ${esc(appt.kind || "Cita")}${work ? ` · ${esc(work)}` : ""}</div>
       </button>
     </li>`;
 }
@@ -1513,7 +1547,7 @@ function agendaHtml() {
     <div class="days" style="margin:14px 0">
       ${days.map((day) => `<button type="button" class="day ${day === ui.day ? "on" : ""}" data-day="${day}">${esc(dayName(day))}</button>`).join("")}
     </div>
-    <p class="kicker">Orden · urgencia, luego hora</p>
+    <p class="kicker">Orden · hora, y si coinciden la urgencia</p>
     <div class="cards">
       ${citas.length ? citas.map(agendaRow).join("") : `<p class="empty">Este día no tiene citas.</p>`}
     </div>`;
@@ -1703,8 +1737,7 @@ function clientRow(client, on) {
 }
 
 function fichaPane(client) {
-  const jobs = jobsOf(client.id).filter((job) => job.status !== "entregado");
-  const job = jobs[0];
+  const jobs = jobsOf(client.id).filter((item) => item.status !== "entregado");
   return `
     <article class="card">
       <button class="btn-ghost only-phone" type="button" data-action="clientas-lista" style="margin-bottom:8px">Volver a la lista</button>
@@ -1716,15 +1749,15 @@ function fichaPane(client) {
         <button class="btn" type="button" data-action="encargo-de-clienta">Nuevo encargo</button>
         <button class="btn" type="button" data-action="cita-de-clienta">Nueva cita</button>
       </div>
-      ${job ? `
-        <button class="card" type="button" data-open-job="${esc(job.id)}" style="margin-top:12px">
-          <div class="sub">${esc(prettyType(job.type))}</div>
-          <div class="who">${esc(garmentSummary(job))}</div>
+      ${jobs.length ? jobs.map((item) => `
+        <button class="card" type="button" data-open-job="${esc(item.id)}" style="margin-top:12px">
+          <div class="sub">${esc(prettyType(item.type))}</div>
+          <div class="who">${esc(garmentSummary(item))}</div>
           <div class="sub">Fecha de entrega</div>
-          <div class="who">${esc(longDate(job.dueDate))}</div>
-        </button>` : `<p class="empty">Sin encargos abiertos.</p>`}
+          <div class="who">${esc(longDate(dayPart(item.dueDate) || item.dueDate))}</div>
+        </button>`).join("") : `<p class="empty">Sin encargos abiertos.</p>`}
       <div class="cards" style="margin-top:10px">
-        ${jobsOf(client.id).map((item) => `<button class="btn-ghost" type="button" data-open-job="${esc(item.id)}">${esc(garmentSummary(item))} · ${esc(statusLabel(item))}</button>`).join("")}
+        ${jobsOf(client.id).map((item) => `<button class="btn-ghost" type="button" data-open-job="${esc(item.id)}">${esc(garmentSummary(item))} · ${esc(shortDate(dayPart(item.dueDate) || item.dueDate))} · ${esc(statusLabel(item))}</button>`).join("")}
       </div>
       ${confirmBtn("client", client.id, "Eliminar clienta")}
     </article>`;
@@ -1769,7 +1802,8 @@ function archivoList() {
     if (!list.length) return `<p class="empty">Nada en citas.</p>`;
     return list.map((a) => {
       const job = jobById(a.jobId);
-      return `<button class="card" type="button" data-open-cita="${esc(a.id)}"><div class="who">${esc(job ? clientName(job) : "Cita")}</div><div class="sub">${esc(shortDate(a.date))} · ${esc(a.time)} · ${esc(a.kind || "")}</div></button>`;
+      const work = job ? garmentSummary(job) : "";
+      return `<button class="card" type="button" data-open-cita="${esc(a.id)}"><div class="who">${esc(job ? clientName(job) : "Cita")}</div><div class="sub">${esc(shortDate(a.date))} · ${esc(a.time)} · ${esc(a.kind || "")}${work ? ` · ${esc(work)}` : ""}</div></button>`;
     }).join("");
   }
   let jobs = state.jobs;
@@ -1794,7 +1828,7 @@ function encargosHtml() {
       ${jobs.length ? jobs.map((job) => `
         <button class="card row-card" type="button" data-open-job="${esc(job.id)}">
           <img src="brand/${groupOf(job.garments && job.garments[0] && job.garments[0].kind).file}" alt="" width="52" height="52">
-          <span><span class="who">${esc(clientName(job))}</span><span class="sub">${esc(garmentSummary(job))}</span></span>
+          <span><span class="who">${esc(clientName(job))}</span><span class="sub">${esc(garmentSummary(job))} · ${esc(shortDate(dayPart(job.dueDate) || job.dueDate))}</span></span>
           <span class="pill ${esc(statusOf(job))}">${esc(statusLabel(job))}</span>
         </button>`).join("") : `<p class="empty">No hay encargos abiertos.</p>`}
     </div>`;
@@ -1895,7 +1929,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: "Hoy y Agenda",
-    text: "Hoy muestra lo de este día. Agenda ordena primero las urgencias, luego el día, y dentro del día por hora. Toca una cita o un encargo para verlo.",
+    text: "Hoy muestra lo de este día. Agenda ordena por hora. Si la hora coincide, primero la urgencia. Toca una cita o un encargo para verlo.",
   },
   {
     title: "Urgencias y Pendientes",
@@ -1985,7 +2019,8 @@ function citaDetalleHtml() {
     ${closeBtn()}
     <p class="kicker">Resumen</p>
     <h2>${esc(client ? client.name : (appt.person || "Cita"))}</h2>
-    <p class="lede">${esc(longDate(appt.date))} · ${esc(appt.time || "")}</p>
+    <p class="lede">${esc(longDate(dayPart(appt.date) || appt.date))} · ${esc(appt.time || "")}</p>
+    ${job ? `<p class="who">${esc(garmentSummary(job))}</p>` : ""}
     <span class="pill on">${esc((appt.kind || "cita").toLowerCase())}</span>
     <p class="meta" style="margin-top:12px">${esc(appt.note || "Sin notas")}</p>
     ${job ? `<button class="card" type="button" data-open-job="${esc(job.id)}" style="width:100%;margin-top:12px;text-align:left"><div class="who">Ver encargo</div><div class="sub">${esc(garmentSummary(job))}</div></button>` : `<button class="btn" type="button" data-action="encargo-nuevo" style="width:100%;margin-top:12px">Crear encargo</button>`}
@@ -2144,7 +2179,9 @@ function encargoFormHtml() {
   const garments = visibleGarments(job);
   const active = activeGarment(job, garments);
   const rows = garments.length ? garments : [{ id: "empty", kind: "", custom: "", color: "", price: 0 }];
-  const presupuesto = amount(job.presupuesto) || garments.reduce((sum, item) => sum + amount(item.price), 0);
+  const garmentSum = garments.reduce((sum, item) => sum + amount(item.price), 0);
+  const quoted = amount(job.presupuesto);
+  const presupuesto = job.costIsQuote && quoted ? quoted : (quoted || garmentSum);
   const urg = job.urgent ? amount(job.urgencyFee) || urgencyPrice() : 0;
   const totalPagar = Math.max(0, presupuesto + urg - amount(job.deposit));
   const sharedPhoto = garments.length ? "" : photoButtons("garment", "");
@@ -2377,8 +2414,8 @@ function medidasHtml() {
 function reciboHtml() {
   const job = moneyJob();
   if (!job) return `${closeBtn()}<p class="empty">No hay recibo.</p>`;
-  const rows = (job.garments || []).filter((item) => item.kind || amount(item.price)).map((item) =>
-    `<div class="money-line"><span>${esc(garmentLabel(item))}</span><button class="btn-ghost" type="button" data-num="price" data-id="${esc(item.id)}">${esc(money(amount(item.price)))}</button></div>`);
+  const rows = (job.garments || []).filter((item) => item.kind || amount(item.price) || receiptPrice(job, item)).map((item) =>
+    `<div class="money-line"><span>${esc(garmentLabel(item))}</span><button class="btn-ghost" type="button" data-num="price" data-id="${esc(item.id)}">${esc(money(receiptPrice(job, item)))}</button></div>`);
   const ejemplo = !!job.ejemplo;
   return `
     ${closeBtn()}
@@ -2453,7 +2490,7 @@ function paramsHtml() {
   return `
     ${closeBtn()}
     <h2>Parámetros</h2>
-    <div class="card"><p class="who">Orden de la agenda</p><p>Primero la urgencia, luego el día, y dentro del día por hora.</p></div>
+    <div class="card"><p class="who">Orden de la agenda</p><p>Primero la hora, y si coincide, la urgencia.</p></div>
     <div class="card"><p class="who">Alteración</p><p>En el taller se dice alteración.</p></div>
     <div class="card"><p class="who">Total</p><p class="formula">Prendas + urgencia.</p></div>
     <label>Hora de entrega de un encargo nuevo<input data-param="dueTime" type="time" value="${esc(due)}"></label>
@@ -2932,8 +2969,9 @@ function onField(event) {
     const item = ui.draft.job.garments.find((garment) => garment.id === ui.garmentEditId);
     if (item && item.kind === "Otro") item.custom = el.value;
   }
-  // Solo re-montar para checkbox/fecha/hora o campos que lo piden; nunca en texto libre.
-  if (el.type === "checkbox" || el.type === "date" || el.type === "time" || el.dataset.render === "1") render();
+  // La fecha y la hora se quedan en el campo: re-montar cerraba el calendario y perdía el día pedido.
+  if (el.type === "date" || el.type === "time") return;
+  if (el.type === "checkbox" || el.dataset.render === "1") render();
 }
 
 function onClick(event) {
@@ -3359,6 +3397,33 @@ function openPad(btn) {
   render();
 }
 
+function pricedGarments(job) {
+  return (job && job.garments || []).filter((item) => item.kind || item.custom || item.photo || amount(item.price));
+}
+
+function applyGarmentPrice(job, id, value) {
+  const item = (job.garments || []).find((garment) => garment.id === id);
+  if (item) item.price = value;
+  const sum = garmentsCost(job);
+  job.price = sum;
+  job.presupuesto = sum;
+  job.costIsQuote = false;
+}
+
+function applyPresupuesto(job, value) {
+  job.presupuesto = value;
+  const list = pricedGarments(job);
+  const target = list.length === 1 ? list[0] : (list.length === 0 ? (job.garments || [])[0] : null);
+  if (target) {
+    target.price = value;
+    job.price = amount(value);
+    job.costIsQuote = false;
+    return;
+  }
+  job.costIsQuote = true;
+  job.price = amount(value);
+}
+
 function writePad(value) {
   const pad = ui.pad;
   if (!pad) return;
@@ -3372,7 +3437,7 @@ function writePad(value) {
   if (!job) return;
   if (pad.kind === "deposit") job.deposit = value;
   if (pad.kind === "urgency") job.urgencyFee = value;
-  if (pad.kind === "presupuesto") job.presupuesto = value;
+  if (pad.kind === "presupuesto") applyPresupuesto(job, value);
   if (pad.kind === "measure") {
     if (ui.measureGarmentId) {
       const garment = findGarment(job, ui.measureGarmentId);
@@ -3382,11 +3447,7 @@ function writePad(value) {
       job.measures[pad.key] = value;
     }
   }
-  if (pad.kind === "price") {
-    const item = (job.garments || []).find((garment) => garment.id === pad.id);
-    if (item) item.price = value;
-    job.price = (job.garments || []).reduce((sum, garment) => sum + amount(garment.price), 0);
-  }
+  if (pad.kind === "price") applyGarmentPrice(job, pad.id, value);
   pad.value = value;
   if (editingIsLive(job) || pad.kind === "urgencyPrice") persist();
 }
@@ -3411,6 +3472,28 @@ function refreshPadUi() {
       if (target.tagName === "B") target.textContent = money(amount(pad.value));
       else if (pad.kind === "price") target.textContent = money(amount(pad.value));
     }
+  }
+  paintMoneyTotals(pad.kind);
+}
+
+function paintMoneyTotals(kind) {
+  const job = moneyJob();
+  if (!job) return;
+  if (!["price", "presupuesto", "deposit", "urgency"].includes(kind)) return;
+  const quoted = amount(job.presupuesto);
+  const cost = job.costIsQuote && quoted ? quoted : (quoted || garmentsCost(job));
+  const urg = job.urgent ? (amount(job.urgencyFee) || urgencyPrice()) : 0;
+  const totalEl = document.querySelector(".total-pay b");
+  if (totalEl) totalEl.textContent = money(Math.max(0, cost + urg - amount(job.deposit)));
+  if (kind === "price") {
+    const pres = document.querySelector('button[data-num="presupuesto"] b');
+    if (pres) pres.textContent = money(cost);
+  }
+  if (kind === "presupuesto") {
+    (job.garments || []).forEach((item) => {
+      const btn = document.querySelector(`button[data-num="price"][data-id="${item.id}"]`);
+      if (btn) btn.textContent = money(amount(item.price));
+    });
   }
 }
 
@@ -3664,9 +3747,54 @@ function guardSync(name, phone) {
   return true;
 }
 
+function pullLiveSchedule() {
+  document.querySelectorAll("[data-bind]").forEach((el) => {
+    if (!el.isConnected || (el.type !== "date" && el.type !== "time") || !el.value) return;
+    if (ui.draft && ui.draft.job) {
+      if (el.dataset.bind === "job.dueDate") ui.draft.job.dueDate = el.value;
+      if (el.dataset.bind === "job.dueTime") ui.draft.job.dueTime = el.value;
+      if (el.dataset.bind === "job.eventDate") ui.draft.job.eventDate = el.value;
+    }
+    if (ui.cita) {
+      if (el.dataset.bind === "cita.date") ui.cita.date = el.value;
+      if (el.dataset.bind === "cita.time") ui.cita.time = el.value;
+    }
+  });
+}
+
+function upsertDeliveryCita(job) {
+  if (!job || !job.id) return;
+  const date = dayPart(job.dueDate);
+  if (!date) return;
+  const time = timePart(job.dueTime) || "12:00";
+  let appt = state.appointments.find((item) => item.jobId === job.id && item.delivery);
+  if (!appt) appt = state.appointments.find((item) => item.jobId === job.id && item.kind === "Entrega");
+  if (!appt) {
+    state.appointments.push({
+      id: uid(),
+      jobId: job.id,
+      date,
+      time,
+      kind: "Entrega",
+      note: "",
+      done: false,
+      delivery: true,
+    });
+    return;
+  }
+  appt.jobId = job.id;
+  appt.date = date;
+  appt.time = time;
+  appt.delivery = true;
+  if (!appt.kind) appt.kind = "Entrega";
+}
+
 function saveCita() {
   const cita = ui.cita;
   if (!cita) return;
+  pullLiveSchedule();
+  cita.date = dayPart(cita.date) || cita.date;
+  cita.time = timePart(cita.time) || cita.time;
   if (guardSync(cita.person, cita.phone)) return;
   const phone = String(cita.phone || "");
   if (phoneDigits(phone).length < 10) {
@@ -3709,6 +3837,16 @@ function saveCita() {
   render();
 }
 
+function placeNewJob(clientId, data) {
+  const job = makeJob(clientId);
+  const date = dayPart(data && data.date);
+  const time = timePart(data && data.time);
+  if (date) job.dueDate = date;
+  if (time) job.dueTime = time;
+  state.jobs.push(job);
+  return job;
+}
+
 function jobForAppointment(data) {
   const linked = data.clientId ? clientById(data.clientId) : null;
   if (linked) {
@@ -3717,10 +3855,7 @@ function jobForAppointment(data) {
     if (!job || job.clientId !== linked.id) {
       job = state.jobs.find((item) => item.clientId === linked.id && item.status !== "entregado");
     }
-    if (!job) {
-      job = makeJob(linked.id);
-      state.jobs.push(job);
-    }
+    if (!job) job = placeNewJob(linked.id, data);
     ui.clientId = linked.id;
     ui.jobId = job.id;
     return job.id;
@@ -3738,10 +3873,7 @@ function jobForAppointment(data) {
     state.clients.push(client);
   } else if (data.phone) client.phone = data.phone;
   let job = state.jobs.find((item) => item.clientId === client.id && item.status !== "entregado");
-  if (!job) {
-    job = makeJob(client.id);
-    state.jobs.push(job);
-  }
+  if (!job) job = placeNewJob(client.id, data);
   ui.clientId = client.id;
   ui.jobId = job.id;
   return job.id;
@@ -3750,6 +3882,7 @@ function jobForAppointment(data) {
 function commitEncargo() {
   const draft = ui.draft;
   if (!draft) return;
+  pullLiveSchedule();
   const name = String(draft.person || "").trim();
   const phone = String(draft.phone || "").trim();
   if (guardSync(name, phone)) return;
@@ -3766,6 +3899,9 @@ function commitEncargo() {
   } else if (phone) client.phone = phone;
   const job = draft.job;
   job.clientId = client.id;
+  job.dueDate = dayPart(job.dueDate) || "";
+  job.dueTime = timePart(job.dueTime) || job.dueTime || "12:00";
+  if (job.eventDate) job.eventDate = dayPart(job.eventDate) || job.eventDate;
   job.garments = (job.garments || []).filter((item) => item.kind || item.custom || item.photo || amount(item.price));
   if (!job.garments.length) job.garments = [{ id: uid(), kind: "", custom: "", color: "", note: "", price: 0, done: false, photo: "" }];
   const wasAlter = sketchTipo(job) === "alteracion";
@@ -3774,6 +3910,8 @@ function commitEncargo() {
   const existing = state.jobs.find((item) => item.id === job.id);
   if (existing) Object.assign(existing, job);
   else state.jobs.push(job);
+  const saved = existing || job;
+  upsertDeliveryCita(saved);
   ui.jobId = job.id;
   ui.clientId = client.id;
   ui.draft = null;
