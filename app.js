@@ -966,6 +966,8 @@ function isListo(job) {
 function statusOf(job) {
   if (!job) return "pendiente";
   if (job.status === "entregado") return "entregado";
+  // Listo va antes que urgente: si no, marcar hecho deja la pastilla en Urgente.
+  if (job.listo) return "listo";
   if (job.urgent) return "urgente";
   if (isListo(job)) return "listo";
   return "pendiente";
@@ -1211,7 +1213,7 @@ function render() {
         ${fabHtml()}
       </div>
       ${overlayHtml()}
-      ${ui.toast ? `<div class="toast">${esc(ui.toast)}</div>` : ""}
+      ${ui.toast ? `<div class="toast${ui.overlay ? " sheet-toast" : ""}">${esc(ui.toast)}</div>` : ""}
       <input id="cam" class="sr" type="file" accept="image/*" capture="environment" data-file="cam">
       <input id="gal" class="sr" type="file" accept="image/*" data-file="gal">
     </div>`;
@@ -1519,7 +1521,7 @@ function citaTimeline(appt) {
       <time>${esc(appt.time || "")}</time>
       <div class="rail"><span></span></div>
       <button class="t-card ${appt.done ? "done" : ""}" type="button" data-open-appt="${esc(appt.id)}">
-        <div class="who">${esc(name)}</div>
+        <div class="who">${appt.done ? `${svg("check2")} ` : ""}${esc(name)}</div>
         <div class="sub">— ${esc(appt.kind || "Cita")}${work ? ` · ${esc(work)}` : ""}</div>
       </button>
     </li>`;
@@ -1555,8 +1557,8 @@ function agendaHtml() {
 
 function agendaRow(appt) {
   const job = jobById(appt.jobId);
-  const urgent = apptUrgent(appt);
-  const icon = appt.kind === "Entrega" ? "gift" : appt.kind === "Alteración" ? "pen" : "dress";
+  const urgent = apptUrgent(appt) && !appt.done;
+  const icon = appt.done ? "check2" : appt.kind === "Entrega" ? "gift" : appt.kind === "Alteración" ? "pen" : "dress";
   const sub = job ? `${appt.kind || "Cita"} · ${garmentSummary(job)}` : (appt.kind || "Cita");
   return `
     <article class="card row-card ${appt.done ? "done" : ""}">
@@ -1826,11 +1828,14 @@ function encargosHtml() {
     <label class="search">${svg("search")}<input data-keep="qe" data-q="encargos" type="search" placeholder="Buscar encargo..." value="${esc(q)}"></label>
     <div class="cards" style="margin-top:12px">
       ${jobs.length ? jobs.map((job) => `
-        <button class="card row-card" type="button" data-open-job="${esc(job.id)}">
-          <img src="brand/${groupOf(job.garments && job.garments[0] && job.garments[0].kind).file}" alt="" width="52" height="52">
-          <span><span class="who">${esc(clientName(job))}</span><span class="sub">${esc(garmentSummary(job))} · ${esc(shortDate(dayPart(job.dueDate) || job.dueDate))}</span></span>
-          <span class="pill ${esc(statusOf(job))}">${esc(statusLabel(job))}</span>
-        </button>`).join("") : `<p class="empty">No hay encargos abiertos.</p>`}
+      <article class="card row-card" data-open-job="${esc(job.id)}">
+        <img src="brand/${groupOf(job.garments && job.garments[0] && job.garments[0].kind).file}" alt="" width="52" height="52">
+        <button class="hit" type="button" data-open-job="${esc(job.id)}">
+          <div class="who">${esc(clientName(job))}</div>
+          <div class="sub">${esc(garmentSummary(job))} · ${esc(shortDate(dayPart(job.dueDate) || job.dueDate))}</div>
+        </button>
+        <button class="pill ${esc(statusOf(job))}" type="button" data-pill="${esc(job.id)}">${esc(statusLabel(job))}</button>
+      </article>`).join("") : `<p class="empty">No hay encargos abiertos.</p>`}
     </div>`;
 }
 
@@ -2278,7 +2283,7 @@ function resumenHtml() {
     <div class="resumen-top">
       <div>
         <p class="meta" style="margin:0 0 6px">Encargo</p>
-        <span class="pill ${esc(statusOf(job))}">${esc(statusLabel(job))}</span>
+        <button class="pill ${esc(statusOf(job))}" type="button" data-pill="${esc(job.id)}">${esc(statusLabel(job))}</button>
       </div>
       <div class="resumen-media">
         <button type="button" class="g-hit" data-action="abrir-completo" aria-label="Abrir completo">
@@ -2348,7 +2353,7 @@ function ventanillaHtml() {
     ${closeBtn()}
     <p class="kicker">Encargo</p>
     <h2>${esc(client ? client.name : "Clienta")} ${job.picky ? `<span class="badge-cm">CM</span>` : ""}</h2>
-    <span class="pill ${esc(st)}">${esc(statusLabel(job))}</span>
+    <button class="pill ${esc(st)}" type="button" data-pill="${esc(job.id)}">${esc(statusLabel(job))}</button>
     <p class="meta">Entrega ${esc(shortDate(job.dueDate))} ${esc(job.dueTime || "")}</p>
     <p class="meta">Evento ${esc(shortDate(job.eventDate))}</p>
     <p class="who">Total ${esc(money(totalOf(job)))}</p>
@@ -2904,10 +2909,21 @@ function onField(event) {
     const job = moneyJob();
     if (!job || el.dataset.garmentDone === "empty") return;
     const item = (job.garments || []).find((garment) => garment.id === el.dataset.garmentDone);
-    if (item) {
-      item.done = !!el.checked;
-      if (editingIsLive(job)) persist();
+    if (!item) return;
+    item.done = !!el.checked;
+    const live = jobById(job.id);
+    if (live && live !== job) {
+      const twin = (live.garments || []).find((garment) => garment.id === item.id);
+      if (twin) twin.done = item.done;
     }
+    const rows = realGarments(job);
+    if (rows.length) {
+      const ready = rows.every((garment) => garment.done);
+      job.listo = ready;
+      if (live && live !== job) live.listo = ready;
+    }
+    if (live || state.jobs.includes(job)) persist();
+    render();
     return;
   }
   if (el.dataset.hue != null) {
@@ -3066,6 +3082,7 @@ function openVentanilla(id) {
   if (!job) return;
   ui.jobId = job.id;
   ui.clientId = job.clientId || null;
+  ui.apptId = null;
   ui.draft = null;
   ui.sample = null;
   ui.cita = null;
@@ -3079,11 +3096,12 @@ function openVentanilla(id) {
   render();
 }
 
-function openResumen(id) {
+function openResumen(id, fromCita) {
   const job = jobById(id);
   if (!job) return;
   ui.jobId = job.id;
   ui.clientId = job.clientId;
+  if (!fromCita) ui.apptId = null;
   ui.draft = null;
   ui.sample = null;
   ui.overlay = "resumen";
@@ -3110,7 +3128,7 @@ function openAppt(id) {
   const appt = state.appointments.find((item) => item.id === id);
   ui.apptId = id;
   if (appt && appt.jobId && jobById(appt.jobId)) {
-    openResumen(appt.jobId);
+    openResumen(appt.jobId, true);
     return;
   }
   // Cita sin encargo: resumen compacto (no el formulario largo).
@@ -3130,15 +3148,44 @@ function openClient(id) {
   render();
 }
 
+function draftOf(job) {
+  if (!job || !ui.draft || !ui.draft.job || ui.draft.job.id !== job.id) return null;
+  return ui.draft.job;
+}
+
+function realGarments(job) {
+  return (job && job.garments || []).filter((item) => item.kind || item.custom || item.photo);
+}
+
+function isDeliveryAppt(appt) {
+  return !!(appt && (appt.delivery || appt.kind === "Entrega"));
+}
+
+function paintCitasForJob(job) {
+  const delivered = job.status === "entregado";
+  state.appointments.forEach((appt) => {
+    if (appt.jobId !== job.id) return;
+    if (isDeliveryAppt(appt)) appt.done = delivered;
+    else if (delivered && ui.apptId && appt.id === ui.apptId) appt.done = true;
+  });
+}
+
+function markListo(job) {
+  job.listo = true;
+  const draft = draftOf(job);
+  if (draft) draft.listo = true;
+  persist();
+  render();
+}
+
 function onPill(id) {
   const job = jobById(id);
   if (!job) return;
-  if (statusOf(job) === "pendiente") {
-    job.listo = true;
-    persist();
-    render();
+  if (job.status !== "entregado" && statusOf(job) !== "listo") {
+    markListo(job);
     return;
   }
+  if ((ui.overlay === "ventanilla" || ui.overlay === "resumen" || ui.overlay === "encargo") && ui.jobId === job.id) return;
   openVentanilla(id);
 }
 
@@ -3601,6 +3648,15 @@ function onAction(action) {
     const appt = state.appointments.find((item) => item.id === ui.apptId);
     if (!appt) return;
     appt.done = !appt.done;
+    const job = jobById(appt.jobId);
+    if (job && isDeliveryAppt(appt)) {
+      job.status = appt.done ? "entregado" : "activo";
+      const draft = draftOf(job);
+      if (draft) draft.status = job.status;
+      state.appointments.forEach((item) => {
+        if (item.id !== appt.id && item.jobId === job.id && isDeliveryAppt(item)) item.done = appt.done;
+      });
+    }
     persist();
     closeTop();
     return;
@@ -3677,6 +3733,10 @@ function onAction(action) {
     const job = jobById(ui.jobId);
     if (!job) return;
     job.status = job.status === "entregado" ? "activo" : "entregado";
+    // El formulario pinta el borrador. Si no se copia, el botón no cambia y el siguiente toque deshace.
+    const draft = draftOf(job);
+    if (draft) draft.status = job.status;
+    paintCitasForJob(job);
     persist();
     toast(job.status === "entregado" ? "Entregado" : "Otra vez activo");
     return;
