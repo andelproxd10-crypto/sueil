@@ -97,6 +97,7 @@ const ui = {
   apptId: null,
   studentId: null,
   day: isoFromDate(new Date()),
+  cal: "",
   overlay: null,
   backOverlay: null,
   pendHub: "hacer",
@@ -661,7 +662,7 @@ function seedDemoIfNeeded() {
     price: 700,
     deposit: 300,
     urgencyFee: 40,
-    presupuesto: 850,
+    presupuesto: 700,
     urgent: true,
     garments: [{ id: uid(), kind: "V. fiesta", custom: "", color: "#c44b4b", price: 700, done: false }],
     status: "activo",
@@ -908,13 +909,17 @@ function orderCost(job) {
   const fromGarments = garmentsCost(job);
   if (job.costIsQuote && quoted) return quoted;
   if (fromGarments) return fromGarments;
-  return quoted;
+  return quoted || amount(job.price);
+}
+
+function urgencyExtra(job) {
+  if (!job || !job.urgent) return 0;
+  return amount(job.urgencyFee) || urgencyPrice();
 }
 
 function totalOf(job) {
   if (!job) return 0;
-  const extra = job.urgent ? amount(job.urgencyFee) : 0;
-  return orderCost(job) + extra;
+  return orderCost(job) + urgencyExtra(job);
 }
 
 function receiptPrice(job, item) {
@@ -1022,6 +1027,59 @@ function weekDays(iso) {
 function dayName(iso) {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("es-MX", { weekday: "short" }).replace(".", "").slice(0, 3).toUpperCase();
+}
+
+function shiftMonth(iso, delta) {
+  const [y, m, d] = String(iso || addDays(0)).split("-").map(Number);
+  const date = new Date(y, (m || 1) - 1 + delta, 1);
+  const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  date.setDate(Math.min(d || 1, last));
+  return isoFromDate(date);
+}
+
+function monthCells(iso) {
+  const [y, m] = String(iso).split("-").map(Number);
+  const first = new Date(y, m - 1, 1);
+  const start = new Date(first);
+  start.setDate(1 - ((first.getDay() + 6) % 7));
+  return Array.from({ length: 42 }, (_, i) => {
+    const day = new Date(start);
+    day.setDate(start.getDate() + i);
+    return isoFromDate(day);
+  });
+}
+
+function monthTitle(iso) {
+  const [y, m] = String(iso).split("-").map(Number);
+  const label = new Date(y, m - 1, 1).toLocaleDateString("es-MX", { month: "long", year: "numeric" });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function agendaCalendarHtml(selected) {
+  const focus = ui.cal || selected;
+  const cells = monthCells(focus);
+  const m = Number(String(focus).split("-")[1]);
+  const heads = weekDays("2024-01-01").map((day) => dayName(day));
+  const busy = new Set((state.appointments || []).map((appt) => appt.date).filter(Boolean));
+  const today = addDays(0);
+  return `
+    <div class="cal">
+      <div class="cal-head">
+        <button class="cal-nav" type="button" data-month="-1" aria-label="Mes anterior">‹</button>
+        <p class="cal-title">${esc(monthTitle(focus))}</p>
+        <button class="cal-nav" type="button" data-month="1" aria-label="Mes siguiente">›</button>
+      </div>
+      <div class="cal-grid">
+        ${heads.map((name) => `<span class="cal-dow">${esc(name)}</span>`).join("")}
+        ${cells.map((day) => {
+          const [, mm, dd] = day.split("-").map(Number);
+          const outside = mm !== m;
+          const on = day === selected;
+          const cls = ["cal-day", outside ? "out" : "", on ? "on" : "", day === today && !on ? "today" : ""].filter(Boolean).join(" ");
+          return `<button type="button" class="${cls}" data-day="${day}" aria-pressed="${on ? "true" : "false"}"><span>${dd}</span>${busy.has(day) ? `<i class="cal-dot"></i>` : ""}</button>`;
+        }).join("")}
+      </div>
+    </div>`;
 }
 
 function initials(name) {
@@ -1546,6 +1604,7 @@ function agendaHtml() {
   return `
     <p class="kicker">Agenda</p>
     <h1 class="date-title">${esc(longDate(ui.day))}</h1>
+    ${agendaCalendarHtml(ui.day)}
     <div class="days" style="margin:14px 0">
       ${days.map((day) => `<button type="button" class="day ${day === ui.day ? "on" : ""}" data-day="${day}">${esc(dayName(day))}</button>`).join("")}
     </div>
@@ -2053,6 +2112,27 @@ function visibleGarments(job) {
   return (job && job.garments || []).filter((item) => item.kind || item.custom || item.photo || amount(item.price));
 }
 
+function blankGarment(job) {
+  job.garments = job.garments || [];
+  const bare = (item) => !item.kind && !item.custom && !item.photo;
+  let item = job.garments.find((g) => bare(g) && !amount(g.price)) || job.garments.find(bare);
+  if (item) return item;
+  item = {
+    id: uid(),
+    kind: "",
+    custom: "",
+    color: "",
+    note: "",
+    noteDrawing: "",
+    photo: "",
+    price: 0,
+    done: false,
+    measures: {},
+  };
+  job.garments.push(item);
+  return item;
+}
+
 function findGarment(job, id) {
   if (!job || !id) return null;
   return (job.garments || []).find((item) => item.id === id) || null;
@@ -2143,27 +2223,29 @@ function garmentPhotoHtml(item) {
 
 function prendaBlockHtml(item, perGarment, activeId) {
   const empty = item.id === "empty";
+  const priceId = empty ? (item.hold || "") : item.id;
   const selected = !empty && item.id === activeId;
   const kindBtn = empty
-    ? `<button class="prenda-kind" type="button" data-action="agregar-prenda">Elegir prenda</button>`
+    ? `<button class="prenda-kind" type="button" data-edit-garment="${esc(priceId)}">Elegir prenda</button>`
     : `<button class="prenda-kind" type="button" data-edit-garment="${esc(item.id)}">${esc(item.kind || item.custom ? garmentLabel(item) : "Elegir prenda")}</button>`;
   const controls = `
         <button class="color-wheel" type="button" data-pick-color="${esc(empty ? "" : item.id)}" aria-label="Color" title="Toca · abre cromático">
           <span class="wheel"></span>
           <span class="swatch mini" style="background:${escAttr(colorHex(item.color))}"></span>
         </button>
-        ${empty ? `<span class="prenda-price">$0</span>` : `<button class="prenda-price" type="button" data-num="price" data-id="${esc(item.id)}">${esc(money(amount(item.price)))}</button>`}
+        <button class="prenda-price" type="button" data-num="price" data-id="${esc(priceId)}">${esc(money(amount(item.price)))}</button>
         ${empty ? "" : `<button class="btn-ghost tiny" type="button" data-drop-garment="${esc(item.id)}">×</button>`}`;
+  const pricePad = ui.pad && ui.pad.kind === "price" && ui.pad.id && ui.pad.id === priceId ? padBlock("price") : "";
   const row = `
     <div class="prenda-row">
       <label class="check tiny"><input type="checkbox" data-garment-done="${esc(item.id)}" ${item.done ? "checked" : ""} ${empty ? "disabled" : ""}></label>
       ${kindBtn}
       ${perGarment && !empty ? `<div class="prenda-actions">${controls}</div>` : controls}
     </div>
-    ${perGarment && !empty && ui.pad && ui.pad.kind === "price" && ui.pad.id === item.id ? padBlock("price") : ""}`;
+    ${perGarment && !empty ? pricePad : ""}`;
   const photo = garmentPhotoHtml(item);
   const notes = garmentNotesHtml(item);
-  if (!perGarment || empty) return `${row}${notes}${photo}`;
+  if (!perGarment || empty) return `${row}${empty ? pricePad : ""}${notes}${photo}`;
   return `
     <div class="prenda-card${selected ? " on" : ""}${item.id === ui.justAddedId ? " just-in" : ""}" data-select-garment="${esc(item.id)}">
       ${row}
@@ -2183,12 +2265,11 @@ function encargoFormHtml() {
   const perGarment = !!job.notesPerGarment;
   const garments = visibleGarments(job);
   const active = activeGarment(job, garments);
-  const rows = garments.length ? garments : [{ id: "empty", kind: "", custom: "", color: "", price: 0 }];
-  const garmentSum = garments.reduce((sum, item) => sum + amount(item.price), 0);
-  const quoted = amount(job.presupuesto);
-  const presupuesto = job.costIsQuote && quoted ? quoted : (quoted || garmentSum);
-  const urg = job.urgent ? amount(job.urgencyFee) || urgencyPrice() : 0;
-  const totalPagar = Math.max(0, presupuesto + urg - amount(job.deposit));
+  const holder = garments.length ? null : blankGarment(job);
+  const rows = garments.length ? garments : [{ id: "empty", hold: holder.id, kind: "", custom: "", color: "", price: holder.price || 0 }];
+  const base = orderCost(job);
+  const urg = urgencyExtra(job);
+  const totalPagar = Math.max(0, base + urg - amount(job.deposit));
   const sharedPhoto = garments.length ? "" : photoButtons("garment", "");
   const noteTarget = active || garments[0] || null;
   const noteActions = noteTarget
@@ -2212,7 +2293,7 @@ function encargoFormHtml() {
       <button class="btn sky add-prenda" type="button" data-action="agregar-prenda">+ Agregar prenda</button>
     </div>
     ${sharedPhoto}
-    ${ui.pad && ui.pad.kind === "price" && (!perGarment || !rows.some((item) => item.id === ui.pad.id)) ? padBlock("price") : ""}
+    ${ui.pad && ui.pad.kind === "price" && (!perGarment || !rows.some((item) => item.id === ui.pad.id || item.hold === ui.pad.id)) ? padBlock("price") : ""}
     <div class="grid-2 fechas-box">
       <label class="soft-box on">Fecha de entrega
         <input data-bind="job.dueDate" data-render="1" type="date" value="${esc(job.dueDate || "")}">
@@ -2227,7 +2308,7 @@ function encargoFormHtml() {
       <label class="check"><input type="checkbox" data-bind="job.urgent" data-render="1" ${job.urgent ? "checked" : ""}> Urgente</label>
     </div>
     <div class="money-grid">
-      <button type="button" data-num="presupuesto"><span class="meta">Presupuesto</span><b>${esc(money(presupuesto || amount(job.presupuesto)))}</b></button>
+      <button type="button" data-num="presupuesto"><span class="meta">Presupuesto</span><b>${esc(money(base))}</b></button>
       <button type="button" data-num="deposit"><span class="meta">Anticipo</span><b>${esc(money(amount(job.deposit)))}</b></button>
       <button type="button" data-num="urgency" ${job.urgent ? "" : "disabled"}><span class="meta">Urgencia</span><b>${esc(money(urg))}</b></button>
     </div>
@@ -2427,7 +2508,7 @@ function reciboHtml() {
     <h2>Recibo</h2>
     <p class="lede">${ejemplo ? "Ejemplo. No está guardado." : esc(clientName(job))}</p>
     ${rows.join("") || `<p class="meta">Sin precios de prenda todavía.</p>`}
-    ${job.urgent ? `<div class="money-line"><span>Urgencia</span><button class="btn-ghost" type="button" data-num="urgency">${esc(money(amount(job.urgencyFee)))}</button></div>` : ""}
+    ${job.urgent ? `<div class="money-line"><span>Urgencia</span><button class="btn-ghost" type="button" data-num="urgency">${esc(money(urgencyExtra(job)))}</button></div>` : ""}
     <div class="money-line"><span>Total</span><b>${esc(money(totalOf(job)))}</b></div>
     <div class="money-line"><span>Anticipo</span><button class="btn-ghost" type="button" data-num="deposit">${esc(money(amount(job.deposit)))}</button></div>
     <div class="money-line"><span>Pendiente</span><b>${esc(money(dueOf(job)))}</b></div>
@@ -3008,7 +3089,12 @@ function onClick(event) {
   if (btn.dataset.close != null) { closeTop(); return; }
   if (btn.dataset.go) { go(btn.dataset.go); return; }
   if (btn.dataset.fab) { onFab(btn.dataset.fab); return; }
-  if (btn.dataset.day) { ui.day = btn.dataset.day; render(); return; }
+  if (btn.dataset.month) {
+    ui.cal = shiftMonth(ui.cal || ui.day, Number(btn.dataset.month));
+    render();
+    return;
+  }
+  if (btn.dataset.day) { ui.day = btn.dataset.day; ui.cal = btn.dataset.day; render(); return; }
   if (btn.dataset.urg) { ui.urgSort = btn.dataset.urg; render(); return; }
   if (btn.dataset.pend) { ui.pendHub = btn.dataset.pend; render(); return; }
   if (btn.dataset.arch) { ui.archTab = btn.dataset.arch; render(); return; }
@@ -3429,7 +3515,7 @@ function openPad(btn) {
   }
   if (kind === "deposit" && job) { value = String(job.deposit || ""); label = "Anticipo"; }
   if (kind === "urgency" && job) { value = String(job.urgencyFee || ""); label = "Urgencia"; }
-  if (kind === "presupuesto" && job) { value = String(job.presupuesto || ""); label = "Presupuesto"; }
+  if (kind === "presupuesto" && job) { value = orderCost(job) ? String(orderCost(job)) : ""; label = "Presupuesto"; }
   if (kind === "urgencyPrice") { value = String(urgencyPrice()); label = "Precio de urgencia"; }
   if (kind === "measure" && job) {
     const bag = measureBag(job);
@@ -3449,8 +3535,9 @@ function pricedGarments(job) {
 }
 
 function applyGarmentPrice(job, id, value) {
-  const item = (job.garments || []).find((garment) => garment.id === id);
-  if (item) item.price = value;
+  let item = (job.garments || []).find((garment) => garment.id === id);
+  if (!item) item = blankGarment(job);
+  item.price = value;
   const sum = garmentsCost(job);
   job.price = sum;
   job.presupuesto = sum;
@@ -3527,15 +3614,19 @@ function paintMoneyTotals(kind) {
   const job = moneyJob();
   if (!job) return;
   if (!["price", "presupuesto", "deposit", "urgency"].includes(kind)) return;
-  const quoted = amount(job.presupuesto);
-  const cost = job.costIsQuote && quoted ? quoted : (quoted || garmentsCost(job));
-  const urg = job.urgent ? (amount(job.urgencyFee) || urgencyPrice()) : 0;
+  const base = orderCost(job);
+  const pay = Math.max(0, totalOf(job) - amount(job.deposit));
   const totalEl = document.querySelector(".total-pay b");
-  if (totalEl) totalEl.textContent = money(Math.max(0, cost + urg - amount(job.deposit)));
-  if (kind === "price") {
-    const pres = document.querySelector('button[data-num="presupuesto"] b');
-    if (pres) pres.textContent = money(cost);
-  }
+  if (totalEl) totalEl.textContent = money(pay);
+  const pres = document.querySelector('button[data-num="presupuesto"] b');
+  if (pres) pres.textContent = money(base);
+  document.querySelectorAll(".money-line").forEach((line) => {
+    const name = (line.querySelector("span") && line.querySelector("span").textContent || "").trim();
+    const b = line.querySelector("b");
+    if (!b) return;
+    if (name === "Total") b.textContent = money(totalOf(job));
+    if (name === "Pendiente") b.textContent = money(dueOf(job));
+  });
   if (kind === "presupuesto") {
     (job.garments || []).forEach((item) => {
       const btn = document.querySelector(`button[data-num="price"][data-id="${item.id}"]`);
@@ -4018,8 +4109,9 @@ function saveAlumna() {
 function shareReceipt() {
   const job = jobById(ui.jobId);
   if (!job) return;
-  const lines = [`Sueil`, clientName(job), ...((job.garments || []).map((item) => `${garmentLabel(item)} ${money(amount(item.price))}`))];
-  if (job.urgent) lines.push(`Urgencia ${money(amount(job.urgencyFee))}`);
+  const rows = (job.garments || []).filter((item) => item.kind || item.custom || amount(item.price) || receiptPrice(job, item));
+  const lines = [`Sueil`, clientName(job), ...rows.map((item) => `${garmentLabel(item)} ${money(receiptPrice(job, item))}`)];
+  if (job.urgent) lines.push(`Urgencia ${money(urgencyExtra(job))}`);
   lines.push(`Total ${money(totalOf(job))}`, `Anticipo ${money(amount(job.deposit))}`, `Pendiente ${money(dueOf(job))}`);
   const text = lines.join("\n");
   const done = () => toast("Recibo copiado");
