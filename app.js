@@ -2445,7 +2445,6 @@ function ventanillaHtml() {
       <button class="btn" type="button" data-action="editar-encargo">Editar encargo</button>
       <button class="btn-ghost" type="button" data-action="recibo">Recibo</button>
       <button class="btn" type="button" data-action="entregar">${job.status === "entregado" ? "Volver a activar" : "Marcar entregado"}</button>
-      <button class="btn" type="button" data-action="abrir-completo">Abrir información completa</button>
       ${client ? `<button class="btn-ghost" type="button" data-open-client="${esc(client.id)}">Ficha</button>` : ""}
       ${confirmBtn("job", job.id, "Eliminar encargo")}
     </div>`;
