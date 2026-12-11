@@ -480,6 +480,7 @@ textarea { min-height: 72px; resize: vertical; }
 .btn:disabled { opacity: 0.45; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .row > .btn, .row > .btn-ghost { flex: 1 1 140px; }
+.row.edit-ask { margin: 8px 0 12px; }
 
 .icon-btn {
   width: 48px;
