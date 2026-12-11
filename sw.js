@@ -1,4 +1,4 @@
-const CACHE = "sueil-app-23";
+const CACHE = "sueil-app-24";
 const FILES = [
   "./index.html",
   "./styles.css",

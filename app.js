@@ -1223,7 +1223,21 @@ function restoreFocus(mem) {
   }
 }
 
+let syncQueued = false;
+let composingInput = false;
+
 function patchSyncSlot() {
+  // Reescribir el aviso dentro del evento input duplica la letra en el teclado del teléfono.
+  if (composingInput || syncQueued) return;
+  syncQueued = true;
+  setTimeout(() => {
+    syncQueued = false;
+    if (composingInput) return;
+    writeSyncSlot();
+  }, 0);
+}
+
+function writeSyncSlot() {
   const slot = document.querySelector("[data-sync-slot]");
   if (!slot) return;
   const mode = slot.dataset.syncSlot || "form";
@@ -2715,6 +2729,27 @@ function temarioHtml() {
 let editContext = "";
 let swallowEditClick = false;
 let editRestoring = false;
+let editAskQueued = false;
+
+function textEntry(el) {
+  if (!el) return false;
+  if (el.tagName === "TEXTAREA") return true;
+  if (el.tagName !== "INPUT") return false;
+  const type = String(el.type || "text").toLowerCase();
+  return type === "text" || type === "search" || type === "tel" || type === "email" || type === "url" || type === "password";
+}
+
+function queueLockedEditRender() {
+  if (editAskQueued || editRestoring) return;
+  editAskQueued = true;
+  setTimeout(() => {
+    editAskQueued = false;
+    if (editRestoring || !ui.editAsk) return;
+    editRestoring = true;
+    render();
+    editRestoring = false;
+  }, 0);
+}
 
 function syncEditContext() {
   const draftId = ui.draft && ui.draft.job ? ui.draft.job.id : "";
@@ -2794,8 +2829,12 @@ function onEditPointerDown(event) {
   }
   const key = editKeyFromEvent(event);
   if (!key || ui.editOpen[key]) return;
-  event.preventDefault();
-  event.stopPropagation();
+  const entry = target.closest && target.closest("input, textarea");
+  // preventDefault en el toque del campo envenena el teclado del teléfono: cada tecla inserta dos letras.
+  if (!textEntry(entry)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
   swallowEditClick = true;
   askEdit(key);
 }
@@ -2847,7 +2886,8 @@ function paintEditGate() {
     const key = editFieldKey(el);
     if (!key) return;
     if (el.type === "checkbox" || el.type === "radio" || el.type === "color" || el.type === "file" || el.type === "range" || el.type === "hidden") return;
-    el.readOnly = !ui.editOpen[key];
+    const locked = !ui.editOpen[key];
+    if (el.readOnly !== locked) el.readOnly = locked;
   });
   if (!ui.editAsk) {
     focusUnlockedField();
@@ -2899,6 +2939,7 @@ function focusUnlockedField() {
   });
   if (!el || el.type === "hidden" || el.type === "checkbox" || el.type === "radio") return;
   el.focus();
+  // El cursor va al final para seguir el texto. No se toca en cada tecla: eso duplicaba la letra.
   if (el.setSelectionRange && el.type !== "date" && el.type !== "time" && el.type !== "color") {
     const end = String(el.value || "").length;
     try { el.setSelectionRange(end, end); } catch (err) { /* el calendario no selecciona texto */ }
@@ -3132,6 +3173,12 @@ function onField(event) {
   const gate = editFieldKey(el);
   if (gate && !ui.editOpen[gate]) {
     ui.editAsk = gate;
+    if (event.isComposing) return;
+    // Reemplazar el campo dentro del evento input vuelve a insertar la misma letra.
+    if (event.type === "input") {
+      queueLockedEditRender();
+      return;
+    }
     if (!editRestoring) {
       editRestoring = true;
       render();
@@ -4685,6 +4732,8 @@ function setupPad(canvas, job) {
 }
 
 function boot() {
+  document.addEventListener("compositionstart", () => { composingInput = true; }, true);
+  document.addEventListener("compositionend", () => { composingInput = false; }, true);
   document.addEventListener("pointerdown", onEditPointerDown, true);
   document.addEventListener("click", onEditClickCapture, true);
   document.addEventListener("focusin", onEditFocusIn, true);
