@@ -113,6 +113,9 @@ const ui = {
   fab: false,
   pad: null,
   confirm: null,
+  editAsk: "",
+  editOpen: {},
+  editFocus: "",
   draft: null,
   cita: null,
   sample: null,
@@ -1212,6 +1215,8 @@ function restoreFocus(mem) {
   if (!mem) return;
   const el = document.querySelector(`[data-keep="${mem.keep}"]`);
   if (!el) return;
+  const gate = editFieldKey(el);
+  if (gate && !ui.editOpen[gate]) return;
   el.focus();
   if (typeof mem.start === "number" && el.setSelectionRange) {
     try { el.setSelectionRange(mem.start, mem.end); } catch (err) { /* date inputs */ }
@@ -1240,6 +1245,7 @@ function patchSyncSlot() {
 }
 
 function render() {
+  syncEditContext();
   applyBody();
   const root = document.getElementById("app");
   if (!root) return;
@@ -1282,6 +1288,7 @@ function render() {
   paintedOverlay = ui.overlay || null;
   restoreFocus(mem);
   ui.justAddedId = "";
+  paintEditGate();
 }
 
 function revealConfirm() {
@@ -2704,6 +2711,200 @@ function temarioHtml() {
     <ol>${TEMARIO.map((title, index) => `<li style="font-size:1.2rem;margin:8px 0">${String(index + 1).padStart(2, "0")} ${esc(title)}</li>`).join("")}</ol>`;
 }
 
+// Un toque en el mismo sitio no cambia el dato: primero Sí, editar.
+let editContext = "";
+let swallowEditClick = false;
+let editRestoring = false;
+
+function syncEditContext() {
+  const draftId = ui.draft && ui.draft.job ? ui.draft.job.id : "";
+  const citaId = ui.cita && ui.cita.id ? ui.cita.id : "";
+  const next = [ui.view, ui.overlay || "", ui.clientId || "", ui.jobId || "", ui.apptId || "", draftId, citaId].join("|");
+  if (next === editContext) return;
+  editContext = next;
+  ui.editAsk = "";
+  ui.editOpen = {};
+  ui.editFocus = "";
+}
+
+function orderEditorOpen() {
+  if (ui.sample && ui.sample.ejemplo) return false;
+  const overlay = ui.overlay;
+  const draftSaved = !!(ui.draft && ui.draft.job && jobById(ui.draft.job.id));
+  if (overlay === "encargo") return draftSaved;
+  if (overlay === "selector" || overlay === "cromatico" || overlay === "medidas" || overlay === "notas" || overlay === "recibo") {
+    if (draftSaved) return true;
+    return !!(ui.jobId && jobById(ui.jobId));
+  }
+  return false;
+}
+
+function editFieldKey(el) {
+  if (!el || !el.dataset || el.type === "hidden") return "";
+  if (el.dataset.clientField && !ui.overlay && ui.view === "clientas" && ui.clientId) return "client:" + el.dataset.clientField;
+  const citaOpen = ui.overlay === "cita" && ui.cita && ui.cita.id;
+  if (el.dataset.citaKind && citaOpen) return "cita:kind";
+  if (el.dataset.bind && el.dataset.bind.startsWith("cita.") && citaOpen) return "cita:" + el.dataset.bind.slice(5);
+  if (!orderEditorOpen()) return "";
+  if (el.dataset.action === "toggle-cm" && ui.overlay === "encargo") return "order:cm";
+  if (el.dataset.garmentDone && el.dataset.garmentDone !== "empty" && ui.overlay === "encargo") return "order:done:" + el.dataset.garmentDone;
+  if (el.dataset.bind && ui.overlay === "encargo") {
+    const bind = el.dataset.bind;
+    if (bind === "draft.person" || bind.startsWith("job.")) return "order:" + bind;
+  }
+  if (el.dataset.bind === "draft.custom" && ui.overlay === "selector" && ui.garmentEditId) return "order:custom";
+  if (el.dataset.kind && ui.overlay === "selector" && ui.garmentEditId) return "order:kind";
+  if ((el.dataset.swatch || el.dataset.hue != null) && ui.overlay === "cromatico") return "order:color";
+  if (ui.overlay === "notas" && (el.dataset.garmentNote != null || el.dataset.live === "note" || el.dataset.bind === "job.note")) return "order:note";
+  if (el.dataset.num) {
+    const kind = el.dataset.num;
+    const money = kind === "price" || kind === "deposit" || kind === "urgency" || kind === "presupuesto";
+    if (money && (ui.overlay === "encargo" || ui.overlay === "recibo")) return "order:" + kind + ":" + (el.dataset.id || "");
+    if (kind === "measure" && ui.overlay === "medidas") return "order:measure:" + (el.dataset.key || "");
+  }
+  return "";
+}
+
+function editKeyFromEvent(event) {
+  const target = event.target;
+  if (!target || !target.closest) return "";
+  if (target.closest("[data-edit-yes], [data-edit-no], [data-edit-confirm]")) return "";
+  const control = target.closest("input, textarea, select, button");
+  if (control) {
+    const key = editFieldKey(control);
+    if (key) return key;
+  }
+  const label = target.closest("label");
+  if (!label) return "";
+  const inner = label.querySelector("input, textarea, select");
+  return inner ? editFieldKey(inner) : "";
+}
+
+function askEdit(key) {
+  if (!key || ui.editOpen[key] || ui.editAsk === key) return;
+  ui.editAsk = key;
+  render();
+}
+
+function onEditPointerDown(event) {
+  const target = event.target;
+  if (target && target.closest && target.closest("[data-edit-yes], [data-edit-no], [data-edit-confirm]")) {
+    swallowEditClick = false;
+    return;
+  }
+  const key = editKeyFromEvent(event);
+  if (!key || ui.editOpen[key]) return;
+  event.preventDefault();
+  event.stopPropagation();
+  swallowEditClick = true;
+  askEdit(key);
+}
+
+function onEditClickCapture(event) {
+  if (swallowEditClick) {
+    swallowEditClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  const key = editKeyFromEvent(event);
+  if (!key || ui.editOpen[key]) return;
+  event.preventDefault();
+  event.stopPropagation();
+  askEdit(key);
+}
+
+function onEditFocusIn(event) {
+  const key = editFieldKey(event.target);
+  if (!key || ui.editOpen[key]) return;
+  if (event.target.blur) event.target.blur();
+  askEdit(key);
+}
+
+function onEditConfirm(event) {
+  const yes = event.target.closest("[data-edit-yes]");
+  if (yes) {
+    const key = yes.dataset.editYes || "";
+    if (key) {
+      ui.editOpen[key] = true;
+      ui.editAsk = "";
+      ui.editFocus = key;
+      render();
+    }
+    return true;
+  }
+  if (event.target.closest("[data-edit-no]")) {
+    ui.editAsk = "";
+    ui.editFocus = "";
+    render();
+    return true;
+  }
+  return false;
+}
+
+function paintEditGate() {
+  document.querySelectorAll("input, textarea").forEach((el) => {
+    const key = editFieldKey(el);
+    if (!key) return;
+    if (el.type === "checkbox" || el.type === "radio" || el.type === "color" || el.type === "file" || el.type === "range" || el.type === "hidden") return;
+    el.readOnly = !ui.editOpen[key];
+  });
+  if (!ui.editAsk) {
+    focusUnlockedField();
+    return;
+  }
+  const fields = [];
+  document.querySelectorAll("input, textarea, select, button").forEach((el) => {
+    if (editFieldKey(el) === ui.editAsk) fields.push(el);
+  });
+  if (!fields.length) return;
+  const el = fields[0];
+  const anchor = el.closest("h2")
+    || el.closest(".prenda-row")
+    || el.closest(".grid-2, .money-grid, .toggles, .kinds, .swatches")
+    || el.closest("label")
+    || el;
+  const row = document.createElement("div");
+  row.className = "row edit-ask";
+  row.dataset.editConfirm = ui.editAsk;
+  const yes = document.createElement("button");
+  yes.type = "button";
+  yes.className = "btn plum";
+  yes.dataset.editYes = ui.editAsk;
+  yes.textContent = "Sí, editar";
+  const no = document.createElement("button");
+  no.type = "button";
+  no.className = "btn-ghost";
+  no.dataset.editNo = "1";
+  no.textContent = "Cancelar";
+  row.append(yes, no);
+  anchor.insertAdjacentElement("afterend", row);
+  const scroller = row.closest(".sheet") || row.closest(".scroll-pane");
+  if (scroller) {
+    const sRect = scroller.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > sRect.bottom - 8) scroller.scrollTop += rect.bottom - sRect.bottom + 24;
+    else if (rect.top < sRect.top + 8) scroller.scrollTop -= sRect.top + 8 - rect.top;
+  }
+  focusUnlockedField();
+}
+
+function focusUnlockedField() {
+  const key = ui.editFocus;
+  if (!key) return;
+  ui.editFocus = "";
+  let el = null;
+  document.querySelectorAll("input, textarea, select").forEach((node) => {
+    if (!el && editFieldKey(node) === key) el = node;
+  });
+  if (!el || el.type === "hidden" || el.type === "checkbox" || el.type === "radio") return;
+  el.focus();
+  if (el.setSelectionRange && el.type !== "date" && el.type !== "time" && el.type !== "color") {
+    const end = String(el.value || "").length;
+    try { el.setSelectionRange(end, end); } catch (err) { /* el calendario no selecciona texto */ }
+  }
+}
+
 function confirmBtn(kind, id, label) {
   const armed = ui.confirm && ui.confirm.kind === kind && ui.confirm.id === id;
   if (!armed) return `<button class="btn-ghost" type="button" data-delete="${kind}" data-id="${esc(id)}">${esc(label)}</button>`;
@@ -2928,6 +3129,16 @@ function setPath(root, path, value) {
 function onField(event) {
   const el = event.target;
   if (!el || !el.dataset) return;
+  const gate = editFieldKey(el);
+  if (gate && !ui.editOpen[gate]) {
+    ui.editAsk = gate;
+    if (!editRestoring) {
+      editRestoring = true;
+      render();
+      editRestoring = false;
+    }
+    return;
+  }
   if (el.dataset.q) {
     ui.q[el.dataset.q] = el.value;
     // Re-filtrar lista sin animación de entrada (paintKey estable).
@@ -3071,6 +3282,7 @@ function onField(event) {
 }
 
 function onClick(event) {
+  if (onEditConfirm(event)) return;
   const btn = event.target.closest("button, [data-open-job], [data-open-client], [data-open-appt]");
   if (event.target.dataset && event.target.dataset.backdrop) {
     closeTop();
@@ -4473,6 +4685,9 @@ function setupPad(canvas, job) {
 }
 
 function boot() {
+  document.addEventListener("pointerdown", onEditPointerDown, true);
+  document.addEventListener("click", onEditClickCapture, true);
+  document.addEventListener("focusin", onEditFocusIn, true);
   document.addEventListener("click", onClick);
   document.addEventListener("input", onField);
   document.addEventListener("change", onField);
