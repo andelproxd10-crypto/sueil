@@ -1137,11 +1137,17 @@ function urgentJobs() {
   return list;
 }
 
+function citaDeEntrega(appt) {
+  if (!appt) return false;
+  if (appt.delivery) return true;
+  return fold(appt.kind) === "entrega";
+}
+
 function pendHacer() {
   const today = addDays(0);
   const citas = state.appointments
-    .filter((a) => a.date && a.date < today && !a.done)
-    .map((a) => ({ type: "cita", item: a, late: lateDays(a.date) }));
+    .filter((appt) => appt.date && appt.date < today && !appt.done && !citaDeEntrega(appt))
+    .map((appt) => ({ type: "cita", item: appt, late: lateDays(appt.date) }));
   const jobs = state.jobs
     .filter((job) => job.status !== "entregado" && job.dueDate && job.dueDate < today && !isListo(job))
     .map((job) => ({ type: "encargo", item: job, late: lateDays(job.dueDate) }));
@@ -1149,9 +1155,18 @@ function pendHacer() {
 }
 
 function pendRecoger() {
-  return state.jobs
+  const today = addDays(0);
+  const citas = state.appointments
+    .filter((appt) => citaDeEntrega(appt) && appt.date && appt.date < today && !appt.done)
+    .map((appt) => ({ type: "cita", item: appt, late: lateDays(appt.date) }));
+  const jobs = state.jobs
     .filter((job) => job.status !== "entregado" && isListo(job))
-    .sort((a, b) => String(a.dueDate || "").localeCompare(String(b.dueDate || "")));
+    .map((job) => ({ type: "encargo", item: job }));
+  return [...citas, ...jobs].sort((a, b) => {
+    const da = a.type === "cita" ? a.item.date || "" : a.item.dueDate || "";
+    const db = b.type === "cita" ? b.item.date || "" : b.item.dueDate || "";
+    return String(da).localeCompare(String(db));
+  });
 }
 
 function codesReady() {
@@ -1689,7 +1704,8 @@ function urgRow(job) {
 function pendientesHtml() {
   const hacer = pendHacer();
   const recoger = pendRecoger();
-  const rows = ui.pendHub === "recoger" ? recoger.map(recogerRow) : hacer.map(atrasadoRow);
+  const list = ui.pendHub === "recoger" ? recoger : hacer;
+  const rows = list.map((row) => (ui.pendHub === "recoger" && row.type !== "cita" ? recogerRow(row.item) : atrasadoRow(row)));
   return `
     <div class="screen-head">
       <div>
