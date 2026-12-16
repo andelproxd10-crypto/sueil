@@ -1143,30 +1143,66 @@ function citaDeEntrega(appt) {
   return fold(appt.kind) === "entrega";
 }
 
+function jobOpen(job) {
+  return !!(job && job.status !== "entregado");
+}
+
+function jobOverdue(job) {
+  return !!(jobOpen(job) && job.dueDate && job.dueDate < addDays(0));
+}
+
+function openDelivery(job) {
+  if (!job) return null;
+  return state.appointments.find((appt) => appt.jobId === job.id && !appt.done && citaDeEntrega(appt)) || null;
+}
+
+function recogerWhen(job) {
+  const delivery = openDelivery(job);
+  return (job && job.dueDate) || (delivery && delivery.date) || "";
+}
+
+// La cita de entrega no es otra fila: va con su encargo (por hacer, atrasado o listo).
+function deliveryFollowsJob(appt) {
+  if (!citaDeEntrega(appt)) return false;
+  const job = jobById(appt.jobId);
+  if (!job) return false;
+  if (job.status === "entregado" || isListo(job)) return true;
+  if (jobOverdue(job)) return true;
+  if (!(appt.date && appt.date < addDays(0))) return true;
+  return false;
+}
+
 function pendHacer() {
   const today = addDays(0);
   const citas = state.appointments
-    .filter((appt) => appt.date && appt.date < today && !appt.done && !citaDeEntrega(appt))
+    .filter((appt) => appt.date && appt.date >= today && !appt.done && !deliveryFollowsJob(appt))
+    .map((appt) => ({ type: "cita", item: appt }));
+  const jobs = state.jobs
+    .filter((job) => jobOpen(job) && !isListo(job) && !jobOverdue(job))
+    .map((job) => ({ type: "encargo", item: job }));
+  return [...citas, ...jobs].sort((a, b) => {
+    const da = (a.type === "cita" ? a.item.date : a.item.dueDate) || "9999-99-99";
+    const db = (b.type === "cita" ? b.item.date : b.item.dueDate) || "9999-99-99";
+    return String(da).localeCompare(String(db));
+  });
+}
+
+function pendAtrasados() {
+  const today = addDays(0);
+  const citas = state.appointments
+    .filter((appt) => appt.date && !appt.done && appt.date < today && !deliveryFollowsJob(appt))
     .map((appt) => ({ type: "cita", item: appt, late: lateDays(appt.date) }));
   const jobs = state.jobs
-    .filter((job) => job.status !== "entregado" && job.dueDate && job.dueDate < today && !isListo(job))
+    .filter((job) => jobOpen(job) && !isListo(job) && jobOverdue(job))
     .map((job) => ({ type: "encargo", item: job, late: lateDays(job.dueDate) }));
   return [...citas, ...jobs].sort((a, b) => b.late - a.late);
 }
 
 function pendRecoger() {
-  const today = addDays(0);
-  const citas = state.appointments
-    .filter((appt) => citaDeEntrega(appt) && appt.date && appt.date < today && !appt.done)
-    .map((appt) => ({ type: "cita", item: appt, late: lateDays(appt.date) }));
-  const jobs = state.jobs
-    .filter((job) => job.status !== "entregado" && isListo(job))
-    .map((job) => ({ type: "encargo", item: job }));
-  return [...citas, ...jobs].sort((a, b) => {
-    const da = a.type === "cita" ? a.item.date || "" : a.item.dueDate || "";
-    const db = b.type === "cita" ? b.item.date || "" : b.item.dueDate || "";
-    return String(da).localeCompare(String(db));
-  });
+  return state.jobs
+    .filter((job) => jobOpen(job) && isListo(job))
+    .map((job) => ({ type: "encargo", item: job }))
+    .sort((a, b) => String(recogerWhen(a.item)).localeCompare(String(recogerWhen(b.item))));
 }
 
 function codesReady() {
@@ -1391,7 +1427,7 @@ function topbarHtml() {
 }
 
 function dockHtml() {
-  const pending = pendHacer().length;
+  const pending = pendAtrasados().length;
   return `<nav class="dock" aria-label="Secciones">
     ${NAV.map(([id, label, icon]) => {
       const on = ui.view === id;
@@ -1668,7 +1704,7 @@ function agendaRow(appt) {
 
 function urgenciasHtml() {
   const jobs = urgentJobs();
-  const late = state.jobs.filter((job) => job.status !== "entregado" && job.dueDate && job.dueDate < addDays(0)).length;
+  const late = state.jobs.filter((job) => jobOverdue(job) && !isListo(job)).length;
   const filters = [["honorario", "Por honorario"], ["fecha", "Por fecha"], ["cliente", "Por cliente"]];
   return `
     <div class="screen-head">
@@ -1677,7 +1713,7 @@ function urgenciasHtml() {
         <p class="lede">Entregas que no pueden esperar. Aquí están todos los días.</p>
       </div>
     </div>
-    ${late ? `<button class="banner" type="button" data-go="pendientes">${late === 1 ? "Hay 1 atrasada" : `Hay ${late} atrasadas`} · ver Pendientes</button>` : ""}
+    ${late ? `<button class="banner" type="button" data-go="pendientes" data-pend="atrasados">${late === 1 ? "Hay 1 atrasada" : `Hay ${late} atrasadas`} · ver Pendientes</button>` : ""}
     <div class="filters">
       ${filters.map(([id, label]) => `<button type="button" class="filter ${ui.urgSort === id ? "on" : ""}" data-urg="${id}">${label}</button>`).join("")}
     </div>
@@ -1702,24 +1738,63 @@ function urgRow(job) {
 }
 
 function pendientesHtml() {
-  const hacer = pendHacer();
-  const recoger = pendRecoger();
-  const list = ui.pendHub === "recoger" ? recoger : hacer;
-  const rows = list.map((row) => (ui.pendHub === "recoger" && row.type !== "cita" ? recogerRow(row.item) : atrasadoRow(row)));
+  const lists = {
+    hacer: pendHacer(),
+    atrasados: pendAtrasados(),
+    recoger: pendRecoger(),
+  };
+  const hub = lists[ui.pendHub] ? ui.pendHub : "hacer";
+  const copy = {
+    hacer: ["Lo que falta por hacer.", "Nada por hacer."],
+    atrasados: ["Citas y encargos que se han pasado.", "Nada atrasado."],
+    recoger: ["Listos, la clienta todavía no recoge.", "Nada listo por recoger."],
+  }[hub];
+  const list = lists[hub];
+  const rows = list.map((row) => {
+    if (hub === "recoger") return recogerRow(row.item);
+    if (hub === "atrasados") return atrasadoRow(row);
+    return hacerRow(row);
+  });
+  const tabs = [["hacer", "Por hacer"], ["atrasados", "Atrasados"], ["recoger", "Por recoger"]];
   return `
     <div class="screen-head">
       <div>
         <h1>Pendientes</h1>
-        <p class="lede">${ui.pendHub === "recoger" ? "Listos, la clienta todavía no recoge." : "Citas y encargos que se han pasado."}</p>
+        <p class="lede">${copy[0]}</p>
       </div>
     </div>
     <div class="filters">
-      <button type="button" class="filter ${ui.pendHub === "hacer" ? "on" : ""}" data-pend="hacer">Por hacer</button>
-      <button type="button" class="filter ${ui.pendHub === "recoger" ? "on" : ""}" data-pend="recoger">Por recoger</button>
+      ${tabs.map(([id, label]) => `<button type="button" class="filter ${hub === id ? "on" : ""}" data-pend="${id}">${label}</button>`).join("")}
     </div>
     <div class="cards" style="margin-top:12px">
-      ${rows.length ? rows.join("") : `<p class="empty">${ui.pendHub === "recoger" ? "Nada listo por recoger." : "Nada atrasado."}</p>`}
+      ${rows.length ? rows.join("") : `<p class="empty">${copy[1]}</p>`}
     </div>`;
+}
+
+function hacerRow(row) {
+  if (row.type === "cita") {
+    const appt = row.item;
+    const job = jobById(appt.jobId);
+    return `
+      <article class="card row-card">
+        <span class="avatar soft">${svg("cal")}</span>
+        <button class="hit" type="button" data-open-appt="${esc(appt.id)}">
+          <div class="who">${esc(job ? clientName(job) : "Cita")}</div>
+          <div class="sub">Cita de ${esc((appt.kind || "cita").toLowerCase())}</div>
+          <div class="sub">${esc(shortDate(appt.date))}${appt.time ? ` · ${esc(appt.time)}` : ""}</div>
+        </button>
+      </article>`;
+  }
+  const job = row.item;
+  return `
+    <article class="card row-card">
+      <span class="avatar soft">${svg(job.urgent ? "alert" : "box")}</span>
+      <button class="hit" type="button" data-open-job="${esc(job.id)}">
+        <div class="who">${esc(clientName(job))}</div>
+        <div class="sub">Encargo: ${esc(garmentSummary(job))}</div>
+        <div class="sub">${job.dueDate ? `Entrega ${esc(shortDate(job.dueDate))}` : "Sin fecha"}</div>
+      </button>
+    </article>`;
 }
 
 function atrasadoRow(row) {
@@ -1751,16 +1826,17 @@ function atrasadoRow(row) {
 }
 
 function recogerRow(job) {
-  const late = lateDays(job.dueDate);
+  const when = recogerWhen(job);
+  const late = lateDays(when);
   return `
     <article class="card row-card">
       <span class="pill listo">LISTO</span>
       <button class="hit" type="button" data-open-job="${esc(job.id)}">
         <div class="who">${esc(clientName(job))}</div>
         <div class="sub">${esc(garmentSummary(job))}</div>
-        <div class="sub">${job.dueDate ? `Entrega ${esc(shortDate(job.dueDate))}` : "Sin fecha"}</div>
+        <div class="sub">${when ? `Entrega ${esc(shortDate(when))}` : "Sin fecha"}</div>
       </button>
-      ${late ? `<span class="late">lleva ${late} días</span>` : `<span class="meta">Por recoger</span>`}
+      ${late ? `<span class="late">lleva ${late} ${late === 1 ? "día" : "días"}</span>` : `<span class="meta">Por recoger</span>`}
     </article>`;
 }
 
@@ -2034,7 +2110,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: "Urgencias y Pendientes",
-    text: "Urgencias junta lo que no puede esperar. Pendientes tiene dos partes: lo que falta por hacer, y lo listo que aún no vienen a recoger.",
+    text: "Urgencias junta lo que no puede esperar. Pendientes tiene tres partes: lo que falta por hacer, lo atrasado, y lo listo que aún no vienen a recoger.",
   },
   {
     title: "Nuevo encargo",
@@ -3361,7 +3437,11 @@ function onClick(event) {
     return;
   }
   if (btn.dataset.close != null) { closeTop(); return; }
-  if (btn.dataset.go) { go(btn.dataset.go); return; }
+  if (btn.dataset.go) {
+    if (btn.dataset.pend) ui.pendHub = btn.dataset.pend;
+    go(btn.dataset.go);
+    return;
+  }
   if (btn.dataset.fab) { onFab(btn.dataset.fab); return; }
   if (btn.dataset.month) {
     ui.cal = shiftMonth(ui.cal || ui.day, Number(btn.dataset.month));
