@@ -264,6 +264,13 @@ input[type="range"] { width: 100%; accent-color: var(--mid); height: 36px; }
   box-shadow: 0 0 0 4px rgba(69, 178, 218, 0.35);
 }
 
+.timeline li > .t-card { width: 100%; }
+.timeline li > .cita-mover { grid-column: 1 / -1; margin-top: 0; }
+.cita-mover { margin-top: 8px; }
+.row-card > .cita-mover { grid-column: 1 / -1; }
+.cita-mover .row > .btn,
+.cita-mover .row > .btn-ghost { white-space: nowrap; }
+
 .t-card {
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.82);
