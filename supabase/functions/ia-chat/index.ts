@@ -22,7 +22,7 @@ Contexto del taller (vocabulario fijo):
 - Medidas: ficha de clienta (escote, busto, cintura, cadera, etc.).
 - Prendas por grupo: Playera (blusa/camisa/playera), Pantalón (pantalón/jean/pans/vestir), Vestido (casual/fiesta), Falda aparte (corta/larga; NO va dentro de Vestido), Novia/XV, Otro.
 - Urgencias: entregas que no pueden esperar.
-- Pendientes: lo por hacer y lo listo por recoger.
+- Pendientes: por hacer (a tiempo), atrasados, y listo por recoger. Un encargo listo no va en atrasados.
 - CM = «cliente mamón» (solo interno). En pantalla y al clienta solo se dice «CM», nunca la frase completa afuera.
 - Notas: hoja grande con teclado, no pluma chica.
 - Clases y Trazos: todavía Coming soon; no inventes planos ni temario vivo.
