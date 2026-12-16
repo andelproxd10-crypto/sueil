@@ -144,6 +144,7 @@ const ui = {
   badCode: false,
   codeError: "",
   clientBack: "",
+  mover: null,
 };
 
 let db = null;
@@ -346,6 +347,7 @@ function workshopGone() {
   if (ui.jobId && !jobById(ui.jobId)) ui.jobId = null;
   if (ui.clientId && !clientById(ui.clientId)) ui.clientId = null;
   if (ui.apptId && !state.appointments.some((item) => item.id === ui.apptId)) ui.apptId = null;
+  if (ui.mover && ui.mover.id && !state.appointments.some((item) => item.id === ui.mover.id)) ui.mover = null;
   if (ui.overlay === "resumen" || ui.overlay === "ventanilla") {
     if (!ui.jobId) ui.overlay = null;
   }
@@ -391,6 +393,7 @@ function shapeState(data) {
     ...item,
     id: item.id || uid(),
     done: !!item.done,
+    cancelled: !!item.cancelled,
     note: item.note || "",
   }));
   data.students = Array.isArray(data.students) ? data.students : [];
@@ -871,7 +874,8 @@ function applyLinkedClient(client) {
   if (ui.overlay === "cita" && ui.cita) {
     ui.cita.person = client.name || ui.cita.person || "";
     ui.cita.phone = client.phone || ui.cita.phone || "";
-    ui.cita.jobId = openJob ? openJob.id : "";
+    const kept = ui.cita.jobId && jobById(ui.cita.jobId);
+    if (!kept || kept.clientId !== client.id) ui.cita.jobId = openJob ? openJob.id : "";
   }
   if (ui.draft && ui.overlay !== "cita") {
     ui.draft.person = client.name || ui.draft.person || "";
@@ -1063,7 +1067,7 @@ function agendaCalendarHtml(selected) {
   const cells = monthCells(focus);
   const m = Number(String(focus).split("-")[1]);
   const heads = weekDays("2024-01-01").map((day) => dayName(day));
-  const busy = new Set((state.appointments || []).map((appt) => appt.date).filter(Boolean));
+  const busy = new Set((state.appointments || []).filter((appt) => !appt.cancelled).map((appt) => appt.date).filter(Boolean));
   const today = addDays(0);
   return `
     <div class="cal">
@@ -1115,7 +1119,7 @@ function sortCitas(list) {
 
 function hoyCitas(dayIso) {
   const day = dayIso || addDays(0);
-  return sortCitas(state.appointments.filter((a) => a.date === day));
+  return sortCitas(state.appointments.filter((a) => a.date === day && !a.cancelled));
 }
 
 function hoyJobs(dayIso) {
@@ -1153,7 +1157,7 @@ function jobOverdue(job) {
 
 function openDelivery(job) {
   if (!job) return null;
-  return state.appointments.find((appt) => appt.jobId === job.id && !appt.done && citaDeEntrega(appt)) || null;
+  return state.appointments.find((appt) => appt.jobId === job.id && !appt.done && !appt.cancelled && citaDeEntrega(appt)) || null;
 }
 
 function recogerWhen(job) {
@@ -1175,7 +1179,7 @@ function deliveryFollowsJob(appt) {
 function pendHacer() {
   const today = addDays(0);
   const citas = state.appointments
-    .filter((appt) => appt.date && appt.date >= today && !appt.done && !deliveryFollowsJob(appt))
+    .filter((appt) => appt.date && appt.date >= today && !appt.done && !appt.cancelled && !deliveryFollowsJob(appt))
     .map((appt) => ({ type: "cita", item: appt }));
   const jobs = state.jobs
     .filter((job) => jobOpen(job) && !isListo(job) && !jobOverdue(job))
@@ -1190,7 +1194,7 @@ function pendHacer() {
 function pendAtrasados() {
   const today = addDays(0);
   const citas = state.appointments
-    .filter((appt) => appt.date && !appt.done && appt.date < today && !deliveryFollowsJob(appt))
+    .filter((appt) => appt.date && !appt.done && !appt.cancelled && appt.date < today && !deliveryFollowsJob(appt))
     .map((appt) => ({ type: "cita", item: appt, late: lateDays(appt.date) }));
   const jobs = state.jobs
     .filter((job) => jobOpen(job) && !isListo(job) && jobOverdue(job))
@@ -1654,6 +1658,7 @@ function citaTimeline(appt) {
         <div class="who">${appt.done ? `${svg("check2")} ` : ""}${esc(name)}</div>
         <div class="sub">— ${esc(appt.kind || "Cita")}${work ? ` · ${esc(work)}` : ""}</div>
       </button>
+      ${citaMoverHtml(appt)}
     </li>`;
 }
 
@@ -1672,7 +1677,7 @@ function hoyJobCard(job) {
 
 function agendaHtml() {
   const days = weekDays(ui.day);
-  const citas = sortCitas(state.appointments.filter((a) => a.date === ui.day));
+  const citas = sortCitas(state.appointments.filter((a) => a.date === ui.day && !a.cancelled));
   return `
     <p class="kicker">Agenda</p>
     <h1 class="date-title">${esc(longDate(ui.day))}</h1>
@@ -1699,6 +1704,7 @@ function agendaRow(appt) {
         <div class="sub">${esc(sub)}</div>
       </button>
       ${urgent ? `<span class="pill critico">Urgente</span>` : ""}
+      ${citaMoverHtml(appt)}
     </article>`;
 }
 
@@ -1783,6 +1789,7 @@ function hacerRow(row) {
           <div class="sub">Cita de ${esc((appt.kind || "cita").toLowerCase())}</div>
           <div class="sub">${esc(shortDate(appt.date))}${appt.time ? ` · ${esc(appt.time)}` : ""}</div>
         </button>
+        ${citaMoverHtml(appt)}
       </article>`;
   }
   const job = row.item;
@@ -1810,6 +1817,7 @@ function atrasadoRow(row) {
           <div class="sub">Debía: ${esc(shortDate(appt.date))}</div>
         </button>
         <span class="late">lleva ${row.late} ${row.late === 1 ? "día" : "días"}</span>
+        ${citaMoverHtml(appt)}
       </article>`;
   }
   const job = row.item;
@@ -1977,7 +1985,7 @@ function archivoList() {
     return list.map((a) => {
       const job = jobById(a.jobId);
       const work = job ? garmentSummary(job) : "";
-      return `<button class="card" type="button" data-open-cita="${esc(a.id)}"><div class="who">${esc(job ? clientName(job) : "Cita")}</div><div class="sub">${esc(shortDate(a.date))} · ${esc(a.time)} · ${esc(a.kind || "")}${work ? ` · ${esc(work)}` : ""}</div></button>`;
+      return `<button class="card" type="button" data-open-cita="${esc(a.id)}"><div class="who">${esc(job ? clientName(job) : "Cita")}</div><div class="sub">${esc(shortDate(a.date))} · ${esc(a.time)} · ${esc(a.kind || "")}${a.cancelled ? " · cancelada" : ""}${work ? ` · ${esc(work)}` : ""}</div></button>`;
     }).join("");
   }
   let jobs = state.jobs;
@@ -2187,6 +2195,35 @@ function citaFormHtml() {
     <div class="row"><button class="btn" type="button" data-action="guardar-cita" ${blocked ? "disabled" : ""}>Guardar</button><button class="btn-ghost" type="button" data-close="1">Cancelar</button></div>`;
 }
 
+function citaParaMover(appt) {
+  if (!appt || appt.done || appt.cancelled) return false;
+  const today = addDays(0);
+  const date = dayPart(appt.date);
+  if (!date) return false;
+  if (date < today) return true;
+  if (date > today) return false;
+  if (!timePart(appt.time)) return false;
+  return minutesUntil(date, timePart(appt.time)) < 0;
+}
+
+function citaMoverHtml(appt, where) {
+  if (!citaParaMover(appt)) return "";
+  if (where !== "detalle" && ui.overlay === "cita-detalle" && ui.apptId === appt.id) return "";
+  const moving = ui.mover && ui.mover.id === appt.id ? ui.mover : null;
+  if (moving && moving.mode === "cancelar") {
+    return `<div class="cita-mover"><div class="row"><button class="btn plum" type="button" data-action="cita-cancelar-si" data-id="${esc(appt.id)}">Sí, cancelar</button><button class="btn-ghost" type="button" data-action="cita-mover-no">Volver</button></div></div>`;
+  }
+  if (moving && moving.mode === "desplazar") {
+    const hasTime = !!timePart(appt.time);
+    const fields = hasTime
+      ? `<div class="grid-2"><label>Nueva fecha<input data-keep="mover-date" data-mover="date" type="date" value="${esc(moving.date || "")}"></label><label>Hora<input data-keep="mover-time" data-mover="time" type="time" value="${esc(moving.time || "")}"></label></div>`
+      : `<label>Nueva fecha<input data-keep="mover-date" data-mover="date" type="date" value="${esc(moving.date || "")}"></label>`;
+    const warn = moving.error ? `<p class="warn">${esc(moving.error)}</p>` : "";
+    return `<div class="cita-mover">${fields}${warn}<div class="row"><button class="btn plum" type="button" data-action="cita-desplazar-si" data-id="${esc(appt.id)}">Sí, desplazar</button><button class="btn-ghost" type="button" data-action="cita-mover-no">Volver</button></div></div>`;
+  }
+  return `<div class="cita-mover"><div class="row"><button class="btn-ghost" type="button" data-action="cita-cancelar" data-id="${esc(appt.id)}">Cancelar</button><button class="btn-ghost" type="button" data-action="cita-desplazar" data-id="${esc(appt.id)}">Desplazar</button></div></div>`;
+}
+
 function citaDetalleHtml() {
   const appt = state.appointments.find((item) => item.id === ui.apptId);
   if (!appt) return `${closeBtn()}<p class="empty">Esa cita ya no está.</p>`;
@@ -2200,6 +2237,7 @@ function citaDetalleHtml() {
     ${job ? `<p class="who">${esc(garmentSummary(job))}</p>` : ""}
     <span class="pill on">${esc((appt.kind || "cita").toLowerCase())}</span>
     <p class="meta" style="margin-top:12px">${esc(appt.note || "Sin notas")}</p>
+    ${citaMoverHtml(appt, "detalle")}
     ${job ? `<button class="card" type="button" data-open-job="${esc(job.id)}" style="width:100%;margin-top:12px;text-align:left"><div class="who">Ver encargo</div><div class="sub">${esc(garmentSummary(job))}</div></button>` : `<button class="btn" type="button" data-action="encargo-nuevo" style="width:100%;margin-top:12px">Crear encargo</button>`}
     <div class="row" style="margin-top:12px">
       <button class="btn-ghost" type="button" data-action="editar-cita">Editar</button>
@@ -2386,10 +2424,8 @@ function encargoFormHtml() {
   const sharedPhoto = garments.length ? "" : photoButtons("garment", "");
   const noteTarget = active || garments[0] || null;
   const noteActions = noteTarget
-    ? `<button class="btn-ghost" type="button" data-garment-notas="${esc(noteTarget.id)}">Notas</button>
-       <button class="btn-ghost" type="button" data-garment-medidas="${esc(noteTarget.id)}">Medidas</button>`
-    : `<button class="btn-ghost" type="button" data-action="notas">Notas</button>
-       <button class="btn-ghost" type="button" data-action="medidas">Medidas</button>`;
+    ? `<button class="btn-ghost" type="button" data-garment-notas="${esc(noteTarget.id)}">Notas</button>`
+    : `<button class="btn-ghost" type="button" data-action="notas">Notas</button>`;
   return `
     ${closeBtn()}
     <p class="kicker">${existing ? "Detalle de encargo" : "Nuevo encargo"}</p>
@@ -2432,6 +2468,7 @@ function encargoFormHtml() {
     <div class="row wrap-actions">
       <button class="btn-ghost" type="button" data-action="recibo">Recibo</button>
       ${noteActions}
+      <button class="btn-ghost" type="button" data-action="agendar-cita">Agendar cita</button>
       ${existing ? `<button class="btn" type="button" data-action="entregar">${job.status === "entregado" ? "Reabrir" : "Marcar entregado"}</button>` : ""}
       <button class="btn" type="button" data-action="guardar-encargo" ${blocked ? "disabled" : ""}>${existing ? "Guardar" : "Guardar"}</button>
       <button class="btn plum" type="button" data-close="1">${existing ? "Cerrar" : "Cancelar"}</button>
@@ -3156,7 +3193,7 @@ function openEncargo(id, full) {
   render();
 }
 
-function openCita(appt) {
+function openCita(appt, back) {
   const job = appt ? jobById(appt.jobId) : (ui.jobId ? jobById(ui.jobId) : null);
   const client = job ? clientById(job.clientId) : (ui.clientId ? clientById(ui.clientId) : null);
   ui.cita = appt ? {
@@ -3180,6 +3217,7 @@ function openCita(appt) {
   ui.formError = "";
   resetSync(client && String(client.name || "").trim() ? client.id : "");
   ui.overlay = "cita";
+  ui.backOverlay = back || null;
   ui.fab = false;
   render();
 }
@@ -3192,11 +3230,15 @@ function openOverlay(name, back) {
 }
 
 function closeTop() {
-  const nested = ["selector", "cromatico", "medidas", "notas", "recibo", "temario"];
+  const nested = ["selector", "cromatico", "medidas", "notas", "recibo", "temario", "cita"];
   if (nested.includes(ui.overlay) && ui.backOverlay) {
     if (ui.overlay === "notas") ui.noteGarmentId = "";
     if (ui.overlay === "medidas") ui.measureGarmentId = "";
     if (ui.overlay === "selector") ui.garmentEditId = "";
+    if (ui.overlay === "cita") {
+      ui.cita = null;
+      ui.formError = "";
+    }
     ui.overlay = ui.backOverlay;
     ui.backOverlay = null;
     ui.pad = null;
@@ -3212,6 +3254,7 @@ function closeTop() {
   ui.backOverlay = null;
   ui.draft = null;
   ui.cita = null;
+  ui.mover = null;
   ui.sample = null;
   ui.pad = null;
   ui.formError = "";
@@ -3236,6 +3279,7 @@ function go(view) {
   ui.sample = null;
   ui.pad = null;
   ui.confirm = null;
+  ui.mover = null;
   ui.syncBuffer = null;
   ui.pickId = "";
   ui.garmentEditId = "";
@@ -3262,6 +3306,11 @@ function setPath(root, path, value) {
 function onField(event) {
   const el = event.target;
   if (!el || !el.dataset) return;
+  if (el.dataset.mover && ui.mover) {
+    ui.mover[el.dataset.mover] = el.value;
+    ui.mover.error = "";
+    return;
+  }
   const gate = editFieldKey(el);
   if (gate && !ui.editOpen[gate]) {
     ui.editAsk = gate;
@@ -3505,7 +3554,7 @@ function onClick(event) {
   if (btn.dataset.student) { ui.studentId = btn.dataset.student; openOverlay("alumna-ficha", null); return; }
   if (btn.dataset.topic != null) { cycleTopic(Number(btn.dataset.topic)); return; }
   if (btn.dataset.delete) { onDelete(btn.dataset.delete, btn.dataset.id); return; }
-  if (btn.dataset.action) { onAction(btn.dataset.action); }
+  if (btn.dataset.action) { onAction(btn.dataset.action, btn); }
 }
 
 function onFab(action) {
@@ -4079,7 +4128,84 @@ function removeClient(id) {
   render();
 }
 
-function onAction(action) {
+function cancelarCita(id) {
+  const appt = state.appointments.find((item) => item.id === id);
+  if (!appt) return;
+  appt.cancelled = true;
+  ui.mover = null;
+  if (ui.overlay === "cita-detalle") ui.overlay = null;
+  persist();
+  render();
+}
+
+function desplazarCita(id) {
+  readMoverFields();
+  const appt = state.appointments.find((item) => item.id === id);
+  if (!appt || !ui.mover || ui.mover.id !== appt.id) return;
+  const date = dayPart(ui.mover.date);
+  const hadTime = !!timePart(appt.time);
+  const time = hadTime ? timePart(ui.mover.time) : timePart(appt.time);
+  if (!date) {
+    ui.mover.error = "Elige la fecha.";
+    render();
+    return;
+  }
+  if (hadTime && !time) {
+    ui.mover.error = "Elige la hora.";
+    render();
+    return;
+  }
+  if (citaOcupada(date, hadTime ? time : "", appt)) {
+    ui.mover.error = "Esa fecha y esa hora ya tienen cita.";
+    render();
+    return;
+  }
+  appt.date = date;
+  if (hadTime) appt.time = time;
+  appt.cancelled = false;
+  fundirCitaRepetida(appt);
+  ui.mover = null;
+  ui.day = date;
+  if (ui.overlay === "cita-detalle") ui.overlay = null;
+  persist();
+  render();
+}
+
+function agendarCitaDelEncargo() {
+  pullLiveSchedule();
+  const draftJob = ui.draft && ui.draft.job;
+  const saved = (draftJob && jobById(draftJob.id)) || jobById(ui.jobId);
+  if (!saved) {
+    toast("Guarda el encargo primero.");
+    return;
+  }
+  ui.jobId = saved.id;
+  if (saved.clientId) ui.clientId = saved.clientId;
+  openCita(null, ui.overlay === "encargo" ? "encargo" : null);
+}
+
+function onAction(action, btn) {
+  const moverId = btn && btn.dataset.id;
+  if (action === "cita-cancelar" && moverId) {
+    ui.mover = { id: moverId, mode: "cancelar" };
+    render();
+    return;
+  }
+  if (action === "cita-desplazar" && moverId) {
+    const appt = state.appointments.find((item) => item.id === moverId);
+    if (!appt) return;
+    ui.mover = { id: moverId, mode: "desplazar", date: addDays(1), time: timePart(appt.time), error: "" };
+    render();
+    return;
+  }
+  if (action === "cita-mover-no") {
+    ui.mover = null;
+    render();
+    return;
+  }
+  if (action === "cita-cancelar-si") return cancelarCita(moverId || (ui.mover && ui.mover.id));
+  if (action === "cita-desplazar-si") return desplazarCita(moverId || (ui.mover && ui.mover.id));
+  if (action === "agendar-cita") return agendarCitaDelEncargo();
   if (action === "guardar-cita") return saveCita();
   if (action === "guardar-encargo") return commitEncargo();
   if (action === "guardar-clienta") return saveClientForm();
@@ -4267,13 +4393,71 @@ function pullLiveSchedule() {
   });
 }
 
+// Una entrega por encargo. Una consulta del mismo encargo, a la misma hora, es la misma cita.
+function citaGemela(jobId, kind, date, time, exceptId) {
+  if (!jobId) return null;
+  const purpose = fold(kind);
+  const hits = state.appointments.filter((item) => {
+    if (!item || item.id === exceptId || item.jobId !== jobId) return false;
+    if (purpose === "entrega") return !!(item.delivery || fold(item.kind) === "entrega");
+    if (purpose === "consulta") {
+      return fold(item.kind) === "consulta" && dayPart(item.date) === dayPart(date) && timePart(item.time) === timePart(time);
+    }
+    return false;
+  });
+  return hits.find((item) => !item.cancelled) || hits[0] || null;
+}
+
+function fundirCitaRepetida(appt) {
+  if (!appt || !appt.jobId) return;
+  const purpose = fold(appt.kind);
+  const drop = new Set();
+  state.appointments.forEach((item) => {
+    if (!item || item.id === appt.id || item.jobId !== appt.jobId) return;
+    if (purpose === "entrega" || appt.delivery) {
+      if (item.delivery || fold(item.kind) === "entrega") drop.add(item.id);
+      return;
+    }
+    if (purpose === "consulta" && fold(item.kind) === "consulta" && dayPart(item.date) === dayPart(appt.date) && timePart(item.time) === timePart(appt.time)) {
+      drop.add(item.id);
+    }
+  });
+  if (!drop.size) return;
+  state.appointments = state.appointments.filter((item) => !drop.has(item.id));
+}
+
+function horarioOcupado(date, time, exceptId, gemela) {
+  const d = dayPart(date);
+  const t = timePart(time);
+  return state.appointments.some((item) => {
+    if (!item || item.cancelled) return false;
+    if (exceptId && item.id === exceptId) return false;
+    if (gemela && item.id === gemela.id) return false;
+    return dayPart(item.date) === d && timePart(item.time) === t;
+  });
+}
+
+function citaOcupada(date, time, appt) {
+  const gemela = appt ? citaGemela(appt.jobId, appt.kind, date, time, appt && appt.id) : null;
+  return horarioOcupado(date, time, appt && appt.id, gemela);
+}
+
+function readMoverFields() {
+  if (!ui.mover) return;
+  const sheetDate = document.querySelector(".sheet [data-mover='date']");
+  const date = sheetDate || document.querySelector("[data-mover='date']");
+  const host = date && date.closest(".cita-mover");
+  const time = host ? host.querySelector("[data-mover='time']") : document.querySelector("[data-mover='time']");
+  if (date) ui.mover.date = date.value;
+  if (time) ui.mover.time = time.value;
+}
+
 function upsertDeliveryCita(job) {
   if (!job || !job.id) return;
   const date = dayPart(job.dueDate);
   if (!date) return;
   const time = timePart(job.dueTime) || "12:00";
-  let appt = state.appointments.find((item) => item.jobId === job.id && item.delivery);
-  if (!appt) appt = state.appointments.find((item) => item.jobId === job.id && item.kind === "Entrega");
+  let appt = citaGemela(job.id, "Entrega", date, time, "");
   if (!appt) {
     state.appointments.push({
       id: uid(),
@@ -4283,6 +4467,7 @@ function upsertDeliveryCita(job) {
       kind: "Entrega",
       note: "",
       done: false,
+      cancelled: false,
       delivery: true,
     });
     return;
@@ -4291,7 +4476,8 @@ function upsertDeliveryCita(job) {
   appt.date = date;
   appt.time = time;
   appt.delivery = true;
-  if (!appt.kind) appt.kind = "Entrega";
+  appt.kind = "Entrega";
+  fundirCitaRepetida(appt);
 }
 
 function saveCita() {
@@ -4312,8 +4498,9 @@ function saveCita() {
     render();
     return;
   }
-  const clash = state.appointments.some((item) => item.id !== cita.id && item.date === cita.date && item.time === cita.time);
-  if (clash) {
+  const kind = cita.kind || "Prueba";
+  const gemelaAntes = citaGemela(cita.jobId || "", kind, cita.date, cita.time, cita.id || "");
+  if (horarioOcupado(cita.date, cita.time, cita.id, gemelaAntes)) {
     ui.formError = "Esa fecha y esa hora ya tienen cita.";
     render();
     return;
@@ -4325,19 +4512,57 @@ function saveCita() {
     clientId: ui.syncConfirmed,
     date: cita.date,
     time: cita.time,
-    kind: cita.kind,
+    kind,
   });
-  if (cita.id) {
-    const appt = state.appointments.find((item) => item.id === cita.id);
-    if (appt) Object.assign(appt, { jobId, date: cita.date, time: cita.time, kind: cita.kind, note: cita.note || "" });
-  } else {
-    state.appointments.push({ id: uid(), jobId, date: cita.date, time: cita.time, kind: cita.kind || "Prueba", note: cita.note || "", done: false });
+  const gemela = citaGemela(jobId, kind, cita.date, cita.time, cita.id || "");
+  if (horarioOcupado(cita.date, cita.time, cita.id, gemela)) {
+    ui.formError = "Esa fecha y esa hora ya tienen cita.";
+    render();
+    return;
   }
-  ui.day = cita.date;
+  const fields = {
+    jobId,
+    date: dayPart(cita.date) || cita.date,
+    time: timePart(cita.time) || cita.time,
+    kind,
+    note: cita.note || "",
+  };
+  let target = cita.id ? state.appointments.find((item) => item.id === cita.id) : null;
+  if (gemela && (!target || gemela.id !== target.id)) {
+    Object.assign(gemela, fields);
+    if (fold(kind) === "entrega") {
+      gemela.delivery = true;
+      gemela.kind = "Entrega";
+    }
+    gemela.cancelled = false;
+    gemela.done = false;
+    if (target && target.id !== gemela.id) {
+      state.appointments = state.appointments.filter((item) => item.id !== target.id);
+    }
+    target = gemela;
+  } else if (target) {
+    Object.assign(target, fields);
+    if (fold(kind) === "entrega") {
+      target.delivery = true;
+      target.kind = "Entrega";
+    }
+  } else {
+    target = { id: uid(), ...fields, done: false, cancelled: false };
+    if (fold(kind) === "entrega") target.delivery = true;
+    state.appointments.push(target);
+  }
+  fundirCitaRepetida(target);
+  ui.day = fields.date;
   ui.formError = "";
   ui.cita = null;
-  ui.overlay = null;
-  ui.view = "agenda";
+  if (ui.backOverlay === "encargo" && ui.draft) {
+    ui.overlay = "encargo";
+    ui.backOverlay = null;
+  } else {
+    ui.overlay = null;
+    ui.backOverlay = null;
+    ui.view = "agenda";
+  }
   persist();
   render();
 }
@@ -4684,7 +4909,7 @@ function checkAvisos() {
   const today = addDays(0);
   if (citasOn) {
     state.appointments.forEach((appt) => {
-      if (appt.date !== today || appt.done) return;
+      if (appt.cancelled || appt.date !== today || appt.done) return;
       const mins = minutesUntil(appt.date, appt.time);
       const job = jobById(appt.jobId);
       const who = job ? clientName(job) : "Cita";
