@@ -1701,7 +1701,6 @@ function citaTimeline(appt) {
         <div class="who">${appt.done ? `${svg("check2")} ` : ""}${esc(name)}</div>
         <div class="sub">— ${esc(appt.kind || "Cita")}${work ? ` · ${esc(work)}` : ""}</div>
       </button>
-      ${citaMoverHtml(appt)}
     </li>`;
 }
 
@@ -1747,7 +1746,6 @@ function agendaRow(appt) {
         <div class="sub">${esc(sub)}</div>
       </button>
       ${urgent ? `<span class="pill critico">Urgente</span>` : ""}
-      ${citaMoverHtml(appt)}
     </article>`;
 }
 
@@ -1832,7 +1830,6 @@ function hacerRow(row) {
           <div class="sub">Cita de ${esc((appt.kind || "cita").toLowerCase())}</div>
           <div class="sub">${esc(shortDate(appt.date))}${appt.time ? ` · ${esc(appt.time)}` : ""}</div>
         </button>
-        ${citaMoverHtml(appt)}
       </article>`;
   }
   const job = row.item;
@@ -1860,7 +1857,6 @@ function atrasadoRow(row) {
           <div class="sub">Debía: ${esc(shortDate(appt.date))}</div>
         </button>
         <span class="late">lleva ${row.late} ${row.late === 1 ? "día" : "días"}</span>
-        ${citaMoverHtml(appt)}
       </article>`;
   }
   const job = row.item;
@@ -2275,6 +2271,24 @@ function citaMoverHtml(appt, where) {
   return `<div class="cita-mover"><div class="row"><button class="btn-ghost" type="button" data-action="cita-cancelar" data-id="${esc(appt.id)}">Cancelar</button><button class="btn-ghost" type="button" data-action="cita-desplazar" data-id="${esc(appt.id)}">Desplazar</button></div></div>`;
 }
 
+// La cita que se abrió, si se puede mover. Si el menú se abrió desde el encargo, las atrasadas de ese encargo.
+function citasDelMenu(job) {
+  if (!job) return [];
+  const abierta = state.appointments.find((item) => item.id === ui.apptId && item.jobId === job.id);
+  if (abierta) return citaParaMover(abierta) ? [abierta] : [];
+  return state.appointments.filter((item) => item && item.jobId === job.id && citaParaMover(item));
+}
+
+function menuMoverHtml(job) {
+  const citas = citasDelMenu(job);
+  return citas.map((appt) => {
+    const note = citas.length > 1
+      ? `<p class="meta">Cita de ${esc((appt.kind || "cita").toLowerCase())} · ${esc(shortDate(dayPart(appt.date) || appt.date))}</p>`
+      : "";
+    return note + citaMoverHtml(appt, "menu");
+  }).join("");
+}
+
 function citaDetalleHtml() {
   const appt = state.appointments.find((item) => item.id === ui.apptId);
   if (!appt) return `${closeBtn()}<p class="empty">Esa cita ya no está.</p>`;
@@ -2606,6 +2620,7 @@ function resumenHtml() {
       <button class="btn plum" type="button" data-action="entregar">${job.status === "entregado" ? "Volver a activar" : "Marcar entregado"}</button>
       ${client ? `<button class="btn-ghost" type="button" data-open-client="${esc(client.id)}">Ficha</button>` : ""}
     </div>
+    ${menuMoverHtml(job)}
     ${confirmBtn("job", job.id, "Eliminar encargo")}`;
 }
 
