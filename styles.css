@@ -267,7 +267,9 @@ input[type="range"] { width: 100%; accent-color: var(--mid); height: 36px; }
 .timeline li > .t-card { width: 100%; }
 .timeline li > .cita-mover { grid-column: 1 / -1; margin-top: 0; }
 .cita-mover { margin-top: 8px; }
-.row-card > .cita-mover { grid-column: 1 / -1; }
+.row-card > .cita-mover,
+.row-card > .kinds { grid-column: 1 / -1; }
+.row-card > .kinds { margin-top: 4px; }
 .cita-mover .row > .btn,
 .cita-mover .row > .btn-ghost { white-space: nowrap; }
 
