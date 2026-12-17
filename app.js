@@ -657,6 +657,8 @@ function seedDemoIfNeeded() {
   if ((state.clients || []).length) return;
   const c1 = { id: uid(), name: "Elena Vargas", phone: "5511111111", nameDrawing: "" };
   const c2 = { id: uid(), name: "Camila Ruiz", phone: "5522222222", nameDrawing: "" };
+  const c3 = { id: uid(), name: "Sofía Hernández", phone: "5533333333", nameDrawing: "" };
+  const c4 = { id: uid(), name: "Rosa Méndez", phone: "5544444444", nameDrawing: "" };
   const job = normalizeJob({
     id: uid(),
     clientId: c1.id,
@@ -674,11 +676,48 @@ function seedDemoIfNeeded() {
     status: "activo",
     note: "Prueba de falda",
   });
-  state.clients = [c1, c2];
-  state.jobs = [job];
+  const porRecoger = normalizeJob({
+    id: uid(),
+    clientId: c3.id,
+    type: "Nuevo",
+    eventDate: addDays(10),
+    eventTime: "18:00",
+    dueDate: addDays(-2),
+    dueTime: "12:00",
+    price: 450,
+    deposit: 150,
+    urgencyFee: 0,
+    presupuesto: 450,
+    urgent: false,
+    listo: true,
+    garments: [{ id: uid(), kind: "Jean", custom: "", color: "#1d4e73", price: 450, done: true }],
+    status: "activo",
+    note: "",
+  });
+  const pasada = normalizeJob({
+    id: uid(),
+    clientId: c4.id,
+    type: "Nuevo",
+    eventDate: addDays(4),
+    eventTime: "17:00",
+    dueDate: addDays(-3),
+    dueTime: "11:00",
+    price: 900,
+    deposit: 200,
+    urgencyFee: 40,
+    presupuesto: 900,
+    urgent: true,
+    listo: false,
+    garments: [{ id: uid(), kind: "Blusa", custom: "", color: "#c44b4b", price: 900, done: false }],
+    status: "activo",
+    note: "",
+  });
+  state.clients = [c1, c2, c3, c4];
+  state.jobs = [job, porRecoger, pasada];
   state.appointments = [
     { id: uid(), jobId: job.id, date: addDays(0), time: "11:00", kind: "Prueba", note: "Traer zapatos", done: false },
     { id: uid(), jobId: "", date: addDays(0), time: "16:30", kind: "Medidas", note: "Camila nueva", done: false },
+    { id: uid(), jobId: porRecoger.id, date: porRecoger.dueDate, time: "12:00", kind: "Entrega", note: "", done: false, cancelled: false, delivery: true },
   ];
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (err) {}
 }
@@ -1129,15 +1168,19 @@ function hoyJobs(dayIso) {
     .sort((a, b) => Number(b.urgent) - Number(a.urgent) || String(a.dueTime).localeCompare(String(b.dueTime)));
 }
 
+// Sigue en Urgencias hasta Listo o Entregado. El día que pasó y el filtro solo ordenan.
+function enUrgencias(job) {
+  if (!job || !job.urgent) return false;
+  const status = statusOf(job);
+  return status !== "listo" && status !== "entregado";
+}
+
 function urgentJobs() {
-  const list = state.jobs.filter((job) => job.urgent && job.status !== "entregado");
-  if (ui.urgSort === "fecha") {
-    list.sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)) || String(a.dueTime).localeCompare(String(b.dueTime)));
-  } else if (ui.urgSort === "cliente") {
-    list.sort((a, b) => clientName(a).localeCompare(clientName(b), "es"));
-  } else {
-    list.sort((a, b) => totalOf(b) - totalOf(a) || String(a.dueDate).localeCompare(String(b.dueDate)));
-  }
+  const list = state.jobs.filter(enUrgencias);
+  const porFecha = (a, b) => String(a.dueDate || "").localeCompare(String(b.dueDate || "")) || String(a.dueTime || "").localeCompare(String(b.dueTime || ""));
+  if (ui.urgSort === "fecha") list.sort(porFecha);
+  else if (ui.urgSort === "cliente") list.sort((a, b) => clientName(a).localeCompare(clientName(b), "es") || porFecha(a, b));
+  else list.sort((a, b) => totalOf(b) - totalOf(a) || porFecha(a, b));
   return list;
 }
 
@@ -1845,7 +1888,15 @@ function recogerRow(job) {
         <div class="sub">${when ? `Entrega ${esc(shortDate(when))}` : "Sin fecha"}</div>
       </button>
       ${late ? `<span class="late">lleva ${late} ${late === 1 ? "día" : "días"}</span>` : `<span class="meta">Por recoger</span>`}
+      <div class="kinds">${citaOpcionesHtml(job)}</div>
     </article>`;
+}
+
+function citaOpcionesHtml(job) {
+  return CITA_KINDS.map((kind) => {
+    const puesta = citasDeProposito(job.id, kind).some((item) => !item.cancelled);
+    return `<button type="button" class="kind ${puesta ? "on" : ""}" data-generar-cita="${esc(job.id)}" data-cita-kind="${esc(kind)}">${esc(kind.toLowerCase())}</button>`;
+  }).join("");
 }
 
 function clasesHtml() {
@@ -2709,7 +2760,7 @@ function statsHtml() {
     ${stat("Estimado anual", money(monthTotal * 12))}
     ${stat("Clientas", String(state.clients.length))}
     ${stat("Encargos abiertos", String(state.jobs.filter((job) => job.status !== "entregado").length))}
-    ${stat("Urgencias", String(state.jobs.filter((job) => job.urgent && job.status !== "entregado").length))}`;
+    ${stat("Urgencias", String(state.jobs.filter(enUrgencias).length))}`;
 }
 
 function stat(label, value) {
@@ -3499,6 +3550,7 @@ function onClick(event) {
   }
   if (btn.dataset.day) { ui.day = btn.dataset.day; ui.cal = btn.dataset.day; render(); return; }
   if (btn.dataset.urg) { ui.urgSort = btn.dataset.urg; render(); return; }
+  if (btn.dataset.generarCita) { generarCitaDeEncargo(btn.dataset.generarCita, btn.dataset.citaKind || ""); return; }
   if (btn.dataset.pend) { ui.pendHub = btn.dataset.pend; render(); return; }
   if (btn.dataset.arch) { ui.archTab = btn.dataset.arch; render(); return; }
   if (btn.dataset.openCita) { openCitaArchivo(btn.dataset.openCita); return; }
@@ -4450,6 +4502,83 @@ function readMoverFields() {
   const time = host ? host.querySelector("[data-mover='time']") : document.querySelector("[data-mover='time']");
   if (date) ui.mover.date = date.value;
   if (time) ui.mover.time = time.value;
+}
+
+function mismoProposito(appt, kind) {
+  if (!appt) return false;
+  const purpose = fold(kind);
+  if (purpose === "entrega") return !!(appt.delivery || fold(appt.kind) === "entrega");
+  if (appt.delivery || fold(appt.kind) === "entrega") return false;
+  return fold(appt.kind) === purpose;
+}
+
+function citasDeProposito(jobId, kind) {
+  if (!jobId) return [];
+  return state.appointments.filter((item) => item && item.jobId === jobId && mismoProposito(item, kind));
+}
+
+function citaParaActualizar(jobId, kind) {
+  const hits = citasDeProposito(jobId, kind);
+  return hits.find((item) => !item.cancelled && !item.done) || hits.find((item) => !item.cancelled) || hits[0] || null;
+}
+
+function horarioLibre(date, time, exceptId) {
+  const day = dayPart(date) || addDays(0);
+  const preferida = timePart(time);
+  if (preferida && !horarioOcupado(day, preferida, exceptId, null)) return { date: day, time: preferida };
+  for (let mins = 9 * 60; mins <= 19 * 60; mins += 30) {
+    const candidate = `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+    if (!horarioOcupado(day, candidate, exceptId, null)) return { date: day, time: candidate };
+  }
+  return { date: day, time: preferida || "12:00" };
+}
+
+// Una cita por encargo y propósito. Generar otra vez actualiza esa, no abre una segunda.
+function generarCitaDeEncargo(jobId, kindName) {
+  const job = jobById(jobId);
+  if (!job || !jobOpen(job)) return;
+  const canonical = CITA_KINDS.find((item) => fold(item) === fold(kindName));
+  if (!canonical) return;
+  const due = dayPart(job.dueDate);
+  const today = addDays(0);
+  // La entrega sigue la fecha del encargo. Las demás, si esa fecha ya pasó, quedan para hoy.
+  const date = fold(canonical) === "entrega" ? (due || today) : (due && due >= today ? due : today);
+  const time = timePart(job.dueTime) || timePart(state.params && state.params.dueTime) || "12:00";
+  let appt = fold(canonical) === "entrega" ? citaGemela(job.id, "Entrega", date, time, "") : citaParaActualizar(job.id, canonical);
+  const yaEstaba = !!appt;
+  if (!appt) {
+    const slot = horarioLibre(date, time, "");
+    appt = {
+      id: uid(),
+      jobId: job.id,
+      date: slot.date,
+      time: slot.time,
+      kind: canonical,
+      note: "",
+      done: false,
+      cancelled: false,
+    };
+    if (fold(canonical) === "entrega") appt.delivery = true;
+    state.appointments.push(appt);
+  } else {
+    const reabrir = !!(appt.cancelled || appt.done);
+    appt.jobId = job.id;
+    appt.kind = canonical;
+    appt.cancelled = false;
+    appt.done = false;
+    if (fold(canonical) === "entrega") {
+      appt.delivery = true;
+      appt.date = date;
+      appt.time = time;
+      fundirCitaRepetida(appt);
+    } else if (!dayPart(appt.date) || !timePart(appt.time) || (reabrir && horarioOcupado(appt.date, appt.time, appt.id, null))) {
+      const slot = horarioLibre(dayPart(appt.date) || date, timePart(appt.time) || time, appt.id);
+      appt.date = slot.date;
+      appt.time = slot.time;
+    }
+  }
+  persist();
+  toast(yaEstaba ? `Cita de ${canonical.toLowerCase()} actualizada` : `Cita de ${canonical.toLowerCase()} lista`);
 }
 
 function upsertDeliveryCita(job) {
