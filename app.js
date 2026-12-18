@@ -2254,8 +2254,10 @@ function citaParaMover(appt) {
 }
 
 function citaMoverHtml(appt, where) {
-  if (!citaParaMover(appt)) return "";
-  if (where !== "detalle" && ui.overlay === "cita-detalle" && ui.apptId === appt.id) return "";
+  if (!appt || appt.cancelled) return "";
+  // En el menú del encargo se ven al abrirlo. En la cita, solo si ya se pasó.
+  if (where !== "menu" && !citaParaMover(appt)) return "";
+  if (where !== "detalle" && where !== "menu" && ui.overlay === "cita-detalle" && ui.apptId === appt.id) return "";
   const moving = ui.mover && ui.mover.id === appt.id ? ui.mover : null;
   if (moving && moving.mode === "cancelar") {
     return `<div class="cita-mover"><div class="row"><button class="btn plum" type="button" data-action="cita-cancelar-si" data-id="${esc(appt.id)}">Sí, cancelar</button><button class="btn-ghost" type="button" data-action="cita-mover-no">Volver</button></div></div>`;
@@ -2271,12 +2273,12 @@ function citaMoverHtml(appt, where) {
   return `<div class="cita-mover"><div class="row"><button class="btn-ghost" type="button" data-action="cita-cancelar" data-id="${esc(appt.id)}">Cancelar</button><button class="btn-ghost" type="button" data-action="cita-desplazar" data-id="${esc(appt.id)}">Desplazar</button></div></div>`;
 }
 
-// La cita que se abrió, si se puede mover. Si el menú se abrió desde el encargo, las atrasadas de ese encargo.
+// La cita abierta con el encargo, o las citas de ese encargo. Se ven aunque no estén atrasadas.
 function citasDelMenu(job) {
   if (!job) return [];
   const abierta = state.appointments.find((item) => item.id === ui.apptId && item.jobId === job.id);
-  if (abierta) return citaParaMover(abierta) ? [abierta] : [];
-  return state.appointments.filter((item) => item && item.jobId === job.id && citaParaMover(item));
+  if (abierta) return abierta.cancelled ? [] : [abierta];
+  return state.appointments.filter((item) => item && item.jobId === job.id && !item.cancelled);
 }
 
 function menuMoverHtml(job) {
